@@ -1,0 +1,501 @@
+use crate::android_bridge;
+use crate::config::{now_secs, BackupRecord, ConfigStore};
+use crate::localsend::{
+    is_local_bot_server_reachable, upload_to_custom_api, upload_via_bot_api,
+};
+use crate::telegram::TelegramManager;
+use serde::Serialize;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{Mutex, Notify, RwLock};
+
+#[derive(Clone, Debug, Serialize)]
+pub struct BackupStatusSnapshot {
+    pub enabled: bool,
+    pub running: bool,
+    pub target_chat_id: Option<i64>,
+    pub target_chat_title: String,
+    pub upload_provider: String,
+    pub state_label: String,
+    pub current_file: Option<String>,
+    pub queue_total: usize,
+    pub queue_done_in_run: usize,
+    pub total_uploaded_count: u64,
+    pub total_uploaded_bytes: u64,
+    pub failed_count: usize,
+    pub last_scan_ts: u64,
+    pub last_error: Option<String>,
+    pub wifi_connected: bool,
+    pub recent: Vec<BackupRecord>,
+}
+
+pub struct BackupEngine {
+    config: Arc<ConfigStore>,
+    tg: Arc<TelegramManager>,
+    notify: Notify,
+    run_lock: Mutex<()>,
+    live: RwLock<LiveProgress>,
+}
+
+#[derive(Clone, Default)]
+struct LiveProgress {
+    running: bool,
+    state_label: String,
+    current_file: Option<String>,
+    queue_total: usize,
+    queue_done_in_run: usize,
+    last_scan_ts: u64,
+    last_error: Option<String>,
+}
+
+impl BackupEngine {
+    pub fn new(config: Arc<ConfigStore>, tg: Arc<TelegramManager>) -> Arc<Self> {
+        Arc::new(Self {
+            config,
+            tg,
+            notify: Notify::new(),
+            run_lock: Mutex::new(()),
+            live: RwLock::new(LiveProgress {
+                state_label: "Idle".to_string(),
+                ..Default::default()
+            }),
+        })
+    }
+
+    pub fn trigger_scan(&self) {
+        self.notify.notify_one();
+    }
+
+    pub fn start_background_loop(self: &Arc<Self>) {
+        let engine = Arc::clone(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            loop {
+                let cfg = engine.config.get_config();
+                if cfg.backup_enabled {
+                    engine.sync_once(false).await;
+                } else {
+                    android_bridge::set_backup_service_state(
+                        false,
+                        "Auto-Backup paused",
+                        cfg.backup_interval_mins,
+                        &cfg.upload_network,
+                        cfg.silent_background,
+                    );
+                }
+                let wait_secs = engine.config.get_config().backup_interval_mins.clamp(1, 1440) * 60;
+                tokio::select! {
+                    _ = engine.notify.notified() => {}
+                    _ = tokio::time::sleep(Duration::from_secs(wait_secs)) => {}
+                }
+            }
+        });
+    }
+
+    pub async fn status(&self) -> BackupStatusSnapshot {
+        let cfg = self.config.get_config();
+        let live = self.live.read().await.clone();
+        let st = self.config.backup_state.read().unwrap().clone();
+        let wifi = tokio::task::spawn_blocking(android_bridge::is_wifi_connected)
+            .await
+            .unwrap_or(false);
+
+        let target_label = if cfg.upload_provider == "bot_api" && !cfg.bot_chat_id.trim().is_empty() {
+            cfg.bot_chat_id.clone()
+        } else {
+            cfg.backup_chat_title
+        };
+
+        BackupStatusSnapshot {
+            enabled: cfg.backup_enabled,
+            running: live.running,
+            target_chat_id: cfg.backup_chat_id,
+            target_chat_title: target_label,
+            upload_provider: cfg.upload_provider,
+            state_label: if !cfg.backup_enabled {
+                "Paused".to_string()
+            } else {
+                live.state_label
+            },
+            current_file: live.current_file,
+            queue_total: live.queue_total,
+            queue_done_in_run: live.queue_done_in_run,
+            total_uploaded_count: st.total_uploaded_count,
+            total_uploaded_bytes: st.total_uploaded_bytes,
+            failed_count: st.failed_keys.len(),
+            last_scan_ts: live.last_scan_ts,
+            last_error: live.last_error,
+            wifi_connected: wifi,
+            recent: st.recent.into_iter().collect(),
+        }
+    }
+
+    pub async fn retry_failed(&self) {
+        {
+            let mut st = self.config.backup_state.write().unwrap();
+            st.failed_keys.clear();
+        }
+        let _ = self.config.save_backup_state();
+        self.trigger_scan();
+    }
+
+    pub async fn sync_once(&self, manual: bool) {
+        let Ok(_guard) = self.run_lock.try_lock() else {
+            return;
+        };
+
+        let cfg = self.config.get_config();
+        if !cfg.backup_enabled && !manual {
+            android_bridge::set_backup_service_state(
+                false,
+                "Auto-Backup paused",
+                cfg.backup_interval_mins,
+                &cfg.upload_network,
+                cfg.silent_background,
+            );
+            return;
+        }
+
+        if cfg.upload_provider == "mtproto" && cfg.backup_chat_id.is_none() {
+            let mut live = self.live.write().await;
+            live.state_label = "Select a backup channel".to_string();
+            live.last_error = Some("No backup channel selected".to_string());
+            return;
+        }
+        if cfg.upload_provider == "bot_api" {
+            let has_local = !cfg.bot_token.trim().is_empty();
+            let has_cloud = !cfg.cloud_bot_token.trim().is_empty();
+            if !has_local && !has_cloud {
+                let mut live = self.live.write().await;
+                live.state_label = "Bot Token needed".to_string();
+                live.last_error = Some("Enter Local Bot #1 or Cloud Bot #2 token".to_string());
+                return;
+            }
+            if cfg.bot_chat_id.trim().is_empty() && cfg.backup_chat_id.is_none() {
+                let mut live = self.live.write().await;
+                live.state_label = "Channel ID needed".to_string();
+                live.last_error = Some("Enter Private Channel ID (-100... or @channel)".to_string());
+                return;
+            }
+        }
+
+        let net_type = tokio::task::spawn_blocking(android_bridge::get_network_type)
+            .await
+            .unwrap_or_else(|_| "none".to_string());
+        if !manual {
+            if let Some(wait_reason) = check_network_blocked(&cfg, &net_type) {
+                let mut live = self.live.write().await;
+                live.state_label = wait_reason.to_string();
+                live.running = false;
+                android_bridge::set_backup_service_state(
+                    true,
+                    wait_reason,
+                    cfg.backup_interval_mins,
+                    &cfg.upload_network,
+                    cfg.silent_background,
+                );
+                return;
+            }
+        }
+
+        if cfg.upload_provider == "mtproto" && !self.tg.session.has_auth_key() {
+            let mut live = self.live.write().await;
+            live.state_label = "Login required".to_string();
+            return;
+        }
+
+        {
+            let mut live = self.live.write().await;
+            live.running = true;
+            live.state_label = "Scanning phone media...".to_string();
+            live.last_error = None;
+        }
+
+        let include_photos = cfg.backup_photos;
+        let include_videos = cfg.backup_videos;
+        let scanned = tokio::task::spawn_blocking(move || {
+            android_bridge::scan_device_media(include_photos, include_videos)
+        })
+        .await;
+
+        let items = match scanned {
+            Ok(Ok(list)) => list,
+            Ok(Err(e)) => {
+                let mut live = self.live.write().await;
+                live.running = false;
+                live.state_label = "Scan error (check permissions)".to_string();
+                live.last_error = Some(e.clone());
+                self.config.add_log("WARN", format!("Media scan failed: {e}"));
+                return;
+            }
+            Err(e) => {
+                let mut live = self.live.write().await;
+                live.running = false;
+                live.last_error = Some(format!("{e}"));
+                return;
+            }
+        };
+
+        let pending: Vec<_> = {
+            let st = self.config.backup_state.read().unwrap();
+            let folder_filters: Vec<String> = cfg
+                .backup_folders
+                .iter()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+                .collect();
+
+            items
+                .into_iter()
+                .filter(|item| {
+                    // Skip files saved by TeleVault itself to avoid backup loops!
+                    let b_lower = item.bucket.to_ascii_lowercase();
+                    let p_lower = item.path.to_ascii_lowercase();
+                    if b_lower.contains("televault") || p_lower.contains("/televault/") {
+                        return false;
+                    }
+                    if item.size == 0 || item.size > 1_950_000_000 {
+                        return false;
+                    }
+                    if !folder_filters.is_empty()
+                        && !folder_filters
+                            .iter()
+                            .any(|f| b_lower.contains(f) || p_lower.contains(f))
+                    {
+                        return false;
+                    }
+                    let key = dedup_key(&item.name, item.size, item.date_modified);
+                    !st.uploaded_keys.contains(&key) && !st.failed_keys.contains(&key)
+                })
+                .collect()
+        };
+
+        let total = pending.len();
+        {
+            let mut live = self.live.write().await;
+            live.last_scan_ts = now_secs();
+            live.queue_total = total;
+            live.queue_done_in_run = 0;
+        }
+
+        if total == 0 {
+            let mut live = self.live.write().await;
+            live.running = false;
+            live.current_file = None;
+            live.state_label = "All media backed up".to_string();
+            if cfg.backup_enabled {
+                android_bridge::set_backup_service_state(
+                    true,
+                    "All phone photos & videos backed up",
+                    cfg.backup_interval_mins,
+                    &cfg.upload_network,
+                    cfg.silent_background,
+                );
+            }
+            return;
+        }
+
+        self.config
+            .add_log("INFO", format!("Auto-Backup found {total} pending media file(s)"));
+
+        let local_online_once = if cfg.upload_provider == "bot_api"
+            && cfg.bot_route_mode == "auto"
+            && !cfg.bot_api_url.trim().is_empty()
+            && !cfg.bot_token.trim().is_empty()
+        {
+            Some(is_local_bot_server_reachable(&cfg.bot_api_url).await)
+        } else {
+            None
+        };
+
+        let mut consecutive_transient = 0u32;
+        for (idx, item) in pending.into_iter().enumerate() {
+            let latest_cfg = self.config.get_config();
+            if !latest_cfg.backup_enabled && !manual {
+                break;
+            }
+            if !manual {
+                let cur_net = tokio::task::spawn_blocking(android_bridge::get_network_type)
+                    .await
+                    .unwrap_or_else(|_| "none".to_string());
+                if let Some(wait_reason) = check_network_blocked(&latest_cfg, &cur_net) {
+                    let mut live = self.live.write().await;
+                    live.state_label = wait_reason.to_string();
+                    break;
+                }
+            }
+
+            {
+                let mut live = self.live.write().await;
+                live.current_file = Some(item.name.clone());
+                live.queue_done_in_run = idx;
+                live.state_label = format!("Uploading {}/{}: {}", idx + 1, total, item.name);
+            }
+            android_bridge::set_backup_service_state(
+                latest_cfg.backup_enabled,
+                &format!("Backing up {}/{}: {}", idx + 1, total, item.name),
+                latest_cfg.backup_interval_mins,
+                &latest_cfg.upload_network,
+                latest_cfg.silent_background,
+            );
+
+            let upload_started = tokio::time::Instant::now();
+            let path = Path::new(&item.path);
+            let res = match latest_cfg.upload_provider.as_str() {
+                "bot_api" => {
+                    upload_via_bot_api(
+                        &latest_cfg,
+                        latest_cfg.backup_chat_id,
+                        path,
+                        &item.name,
+                        &item.mime,
+                        &item.kind,
+                        local_online_once,
+                    )
+                    .await
+                }
+                "custom_api" => {
+                    upload_to_custom_api(&latest_cfg, path, &item.name, &item.mime).await
+                }
+                _ => {
+                    let chat_id = match latest_cfg.backup_chat_id {
+                        Some(id) => id,
+                        None => break,
+                    };
+                    self.tg
+                        .upload_file_to_channel(
+                            chat_id,
+                            path,
+                            &item.name,
+                            &item.mime,
+                            &item.kind,
+                            item.width,
+                            item.height,
+                            item.duration_ms,
+                            &latest_cfg.upload_mode,
+                        )
+                        .await
+                        .map(|msg_id| format!("Backed up (msg #{msg_id})"))
+                }
+            };
+
+            let key = dedup_key(&item.name, item.size, item.date_modified);
+            match res {
+                Ok(msg) => {
+                    consecutive_transient = 0;
+                    {
+                        let mut st = self.config.backup_state.write().unwrap();
+                        st.uploaded_keys.insert(key);
+                        st.total_uploaded_count += 1;
+                        st.total_uploaded_bytes += item.size;
+                        st.push_record(BackupRecord {
+                            name: item.name.clone(),
+                            kind: item.kind.clone(),
+                            size: item.size,
+                            status: "ok".to_string(),
+                            message: msg,
+                            timestamp: now_secs(),
+                        });
+                    }
+                    let _ = self.config.save_backup_state();
+
+                    // Gentle pacing (~2.4s min interval) prevents Telegram 429 flood bursts!
+                    let elapsed = upload_started.elapsed();
+                    if elapsed < Duration::from_millis(2400) {
+                        tokio::time::sleep(Duration::from_millis(2400) - elapsed).await;
+                    }
+                }
+                Err(err) if err.starts_with("DEFER:") => {
+                    let clean = err.trim_start_matches("DEFER:").to_string();
+                    self.config
+                        .add_log("INFO", format!("Deferred {}: {clean}", item.name));
+                    let mut live = self.live.write().await;
+                    live.last_error = Some(clean);
+                }
+                Err(err) if is_transient_error(&err) => {
+                    consecutive_transient += 1;
+                    self.config
+                        .add_log("WARN", format!("Temporary pause on {}: {err}", item.name));
+                    let mut live = self.live.write().await;
+                    live.last_error = Some(err);
+                    if consecutive_transient >= 3 {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                }
+                Err(err) => {
+                    consecutive_transient = 0;
+                    self.config
+                        .add_log("ERROR", format!("Backup failed for {}: {err}", item.name));
+                    {
+                        let mut st = self.config.backup_state.write().unwrap();
+                        if !st.failed_keys.contains(&key) {
+                            st.failed_keys.push(key);
+                        }
+                        st.push_record(BackupRecord {
+                            name: item.name.clone(),
+                            kind: item.kind.clone(),
+                            size: item.size,
+                            status: "err".to_string(),
+                            message: err.clone(),
+                            timestamp: now_secs(),
+                        });
+                    }
+                    let _ = self.config.save_backup_state();
+                    let mut live = self.live.write().await;
+                    live.last_error = Some(err);
+                }
+            }
+        }
+
+        let final_cfg = self.config.get_config();
+        let mut live = self.live.write().await;
+        live.running = false;
+        live.current_file = None;
+        live.queue_done_in_run = total;
+        live.state_label = "Sync complete".to_string();
+        if final_cfg.backup_enabled {
+            android_bridge::set_backup_service_state(
+                true,
+                "Auto-Backup active • Up to date",
+                final_cfg.backup_interval_mins,
+                &final_cfg.upload_network,
+                final_cfg.silent_background,
+            );
+        }
+    }
+}
+
+fn check_network_blocked(cfg: &crate::config::AppConfig, net_type: &str) -> Option<&'static str> {
+    if net_type == "none" {
+        return Some("Waiting for internet connection");
+    }
+    let mode = if !cfg.upload_network.is_empty() {
+        cfg.upload_network.as_str()
+    } else if cfg.backup_wifi_only {
+        "wifi_only"
+    } else {
+        "wifi_and_mobile"
+    };
+    match mode {
+        "wifi_only" if net_type != "wifi" => Some("Waiting for Wi-Fi"),
+        "mobile_only" if net_type != "mobile" => Some("Waiting for Mobile Data"),
+        _ => None,
+    }
+}
+
+fn is_transient_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("429")
+        || lower.contains("too many requests")
+        || lower.contains("flood_wait")
+        || lower.contains("request error")
+        || lower.contains("timed out")
+        || lower.contains("connection")
+        || lower.contains("unreachable")
+}
+
+fn dedup_key(name: &str, size: u64, mtime: i64) -> String {
+    format!("{size}:{name}:{mtime}")
+}

@@ -1,0 +1,3 @@
+-keep class com.televault.app.NativeBridge { *; }
+-keepclassmembers class com.televault.app.NativeBridge { *; }
+-keepclassmembers class com.televault.app.MainActivity { *; }

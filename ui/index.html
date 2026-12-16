@@ -1,0 +1,557 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+  <title>TeleVault</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <script>window.__VAULT_TOKEN__ = "{{VAULT_TOKEN}}";</script>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <!-- AUTH / LOGIN SCREEN -->
+  <div id="auth-screen" class="screen hidden">
+    <div class="auth-wrap">
+      <div class="brand-header">
+        <div class="brand-logo">
+          <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 5L2 12.5l7 1.5M21 5l-2.5 15L9 14m12-9L9 14m0 0v5l3.5-3"/></svg>
+        </div>
+        <div>
+          <h1>TeleVault</h1>
+          <p class="muted">Rust MTProto Media Vault &amp; Auto-Backup</p>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="step-pills">
+          <span id="step-pill-phone" class="pill active">1. Phone</span>
+          <span id="step-pill-otp" class="pill">2. OTP</span>
+          <span id="step-pill-2fa" class="pill">3. 2FA</span>
+        </div>
+
+        <!-- Collapsible API Credentials -->
+        <div class="api-box">
+          <button type="button" id="toggle-api-box" class="link-row">
+            <span>Telegram API Credentials (my.telegram.org)</span>
+            <span id="api-status-badge" class="badge warn">Required</span>
+          </button>
+          <div id="api-fields" class="api-fields">
+            <label class="field">
+              <span>API ID</span>
+              <input id="login-api-id" type="number" inputmode="numeric" placeholder="e.g. 12345678">
+            </label>
+            <label class="field">
+              <span>API Hash</span>
+              <input id="login-api-hash" type="text" placeholder="32-char hex api_hash">
+            </label>
+          </div>
+        </div>
+
+        <!-- Step 1: Phone -->
+        <div id="auth-step-phone">
+          <label class="field">
+            <span>Phone Number (with country code)</span>
+            <input id="login-phone" type="tel" inputmode="tel" placeholder="+8801XXXXXXXXX" autocomplete="tel">
+          </label>
+          <button id="btn-request-code" class="btn primary full">Send Verification Code</button>
+        </div>
+
+        <!-- Step 2: OTP -->
+        <div id="auth-step-otp" class="hidden">
+          <p class="info-text">Enter the OTP code sent to <strong id="otp-phone-label"></strong></p>
+          <label class="field">
+            <span>OTP Code</span>
+            <input id="login-otp" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="12345">
+          </label>
+          <div class="btn-row">
+            <button id="btn-cancel-otp" class="btn ghost">Back</button>
+            <button id="btn-submit-otp" class="btn primary flex1">Verify OTP</button>
+          </div>
+        </div>
+
+        <!-- Step 3: 2FA Password -->
+        <div id="auth-step-2fa" class="hidden">
+          <p class="info-text">Two-Step Verification enabled. <span id="twofa-hint-label" class="muted"></span></p>
+          <label class="field">
+            <span>2FA Password</span>
+            <div class="input-with-btn">
+              <input id="login-2fa" type="password" placeholder="Enter Telegram cloud password">
+              <button type="button" id="toggle-2fa-vis" class="icon-btn-sm">Show</button>
+            </div>
+          </label>
+          <div class="btn-row">
+            <button id="btn-cancel-2fa" class="btn ghost">Start Over</button>
+            <button id="btn-submit-2fa" class="btn primary flex1">Unlock Account</button>
+          </div>
+        </div>
+      </div>
+
+      <button id="btn-login-proxy" class="btn ghost full" style="margin-top:12px;">
+        Configure Proxy / Advanced Credentials
+      </button>
+      <button id="btn-skip-to-backup" class="btn ghost full" style="margin-top:8px;">
+        Auto-Backup with Bot Token &amp; Local Server (Skip Login)
+      </button>
+    </div>
+  </div>
+
+  <!-- MAIN APP SHELL -->
+  <div id="app-shell" class="app-shell hidden">
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="topbar-dot"></div>
+        <span id="topbar-title">Channels</span>
+      </div>
+      <div class="topbar-actions">
+        <span id="topbar-sync-badge" class="sync-pill hidden">Syncing</span>
+        <button id="btn-topbar-refresh" class="icon-btn" title="Refresh">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <main id="main-scroll" class="main-content">
+      <!-- TAB 1: CHANNELS & GROUPS -->
+      <section id="tab-channels" class="tab-panel">
+        <div class="search-bar">
+          <input id="chat-search" type="search" placeholder="Search channels, groups, saved...">
+        </div>
+        <div class="chip-row" id="chat-type-chips">
+          <button class="chip active" data-kind="all">All</button>
+          <button class="chip" data-kind="channel">Channels</button>
+          <button class="chip" data-kind="group">Groups</button>
+          <button class="chip" data-kind="saved">Saved</button>
+        </div>
+        <div id="dialogs-list" class="list-stack"></div>
+      </section>
+
+      <!-- TAB 2: MEDIA GALLERY -->
+      <section id="tab-media" class="tab-panel hidden">
+        <div class="channel-banner">
+          <div class="channel-banner-info" id="media-channel-banner-tap">
+            <span class="muted small">Viewing</span>
+            <strong id="media-channel-name">Select a channel</strong>
+          </div>
+          <button id="btn-switch-channel" class="btn sm ghost">Search / Switch</button>
+        </div>
+
+        <div class="chip-row" id="media-filter-chips">
+          <button class="chip active" data-filter="media">All Media</button>
+          <button class="chip" data-filter="photos">Photos</button>
+          <button class="chip" data-filter="videos">Videos</button>
+          <button class="chip" data-filter="files">Files</button>
+        </div>
+
+        <div id="media-empty" class="empty-box hidden">
+          <p>Select a channel or group from the Channels tab to view photos, videos, and document media.</p>
+          <button id="btn-go-channels" class="btn primary sm">Browse Channels</button>
+        </div>
+
+        <div id="media-grid" class="media-grid"></div>
+        <div id="files-list" class="list-stack hidden"></div>
+
+        <div id="media-load-more-wrap" class="load-more-wrap hidden">
+          <button id="btn-load-more" class="btn ghost full">Load Older Media</button>
+        </div>
+      </section>
+
+      <!-- TAB 3: AUTO-BACKUP -->
+      <section id="tab-backup" class="tab-panel hidden">
+        <div id="perm-warning" class="card warn-card hidden">
+          <div>
+            <strong>Media / File Permission Needed</strong>
+            <p class="muted small">Allow gallery &amp; media file access so TeleVault can auto-backup your photos and videos.</p>
+          </div>
+          <button id="btn-grant-perms" class="btn primary sm">Grant</button>
+        </div>
+
+        <div class="card hero-backup">
+          <div class="row-between">
+            <div>
+              <span id="backup-state-pill" class="badge ok">Idle</span>
+              <h2 style="margin-top:6px;">Auto Backup</h2>
+              <p id="backup-current-file" class="muted small">Monitors phone images &amp; videos</p>
+            </div>
+            <label class="switch">
+              <input id="bk-enabled" type="checkbox">
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div id="bk-mtproto-target" class="target-row">
+            <div>
+              <span class="muted small">Backup Channel</span>
+              <div id="bk-target-name" class="target-name">Not selected</div>
+            </div>
+            <button id="btn-pick-backup-chat" class="btn sm ghost">Choose</button>
+          </div>
+
+          <div class="bot-quick-box">
+            <label class="field">
+              <span>Upload Method</span>
+              <select id="bk-provider">
+                <option value="mtproto">Telegram Account (MTProto)</option>
+                <option value="bot_api">Bot Token + Channel ID (Local / Bot API)</option>
+                <option value="custom_api">Custom HTTP Upload API</option>
+              </select>
+            </label>
+
+            <div id="bk-bot-fields" class="hidden">
+              <label class="field">
+                <span>Private Channel ID (-100... or @channel)</span>
+                <input id="bk-bot-chat" type="text" placeholder="-1001234567890 or @mychannel">
+              </label>
+              <label class="field">
+                <span>Bot Routing Mode (2 Bots in Channel)</span>
+                <select id="bk-route-mode">
+                  <option value="auto">Auto (Local Server if online, else Cloud Bot #2)</option>
+                  <option value="local_only">Local Bot API Only (Bot #1)</option>
+                  <option value="cloud_only">Cloud Bot Only (Bot #2 • No Local Server)</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Bot #1 Token (Local Bot API • up to 2GB)</span>
+                <div class="input-with-btn">
+                  <input id="bk-bot-token" type="password" placeholder="Local Server Bot Token">
+                  <button type="button" class="icon-btn-sm toggle-secret" data-target="bk-bot-token">Show</button>
+                </div>
+              </label>
+              <label class="field">
+                <span>Local Bot API Server URL</span>
+                <div class="input-with-btn">
+                  <input id="bk-bot-url" type="url" placeholder="http://192.168.0.148:8081">
+                  <button type="button" id="btn-bk-detect-bot" class="icon-btn-sm">Auto-Detect</button>
+                </div>
+              </label>
+              <div id="bk-bot-discovered" class="chip-row hidden"></div>
+              <label class="field">
+                <span>Bot #2 Token (Cloud Direct • No Local Server, &le;50MB)</span>
+                <div class="input-with-btn">
+                  <input id="bk-cloud-bot-token" type="password" placeholder="Direct Telegram Cloud Bot Token">
+                  <button type="button" class="icon-btn-sm toggle-secret" data-target="bk-cloud-bot-token">Show</button>
+                </div>
+              </label>
+              <div class="btn-row" style="margin-bottom:6px;">
+                <button type="button" id="btn-bk-test-bot" class="btn sm ghost flex1">Test Local #1</button>
+                <button type="button" id="btn-bk-test-cloud" class="btn sm ghost flex1">Test Cloud #2</button>
+              </div>
+              <button type="button" id="btn-bk-save-bot" class="btn sm primary full">Save Dual-Bot &amp; Channel</button>
+            </div>
+          </div>
+
+          <div class="stats-grid">
+            <div class="stat-box">
+              <span class="muted small">Uploaded</span>
+              <strong id="bk-stat-count">0</strong>
+            </div>
+            <div class="stat-box">
+              <span class="muted small">Total Data</span>
+              <strong id="bk-stat-bytes">0 MB</strong>
+            </div>
+            <div class="stat-box">
+              <span class="muted small">Failed</span>
+              <strong id="bk-stat-failed">0</strong>
+            </div>
+          </div>
+
+          <div class="btn-row" style="margin-top:12px;">
+            <button id="btn-backup-now" class="btn primary flex1">Backup Now</button>
+            <button id="btn-backup-retry" class="btn ghost hidden">Retry Failed</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Backup Rules</h3>
+          <div class="toggle-row">
+            <span>Backup Photos (JPG, PNG, HEIC, WEBP)</span>
+            <label class="switch"><input id="bk-photos" type="checkbox"><span class="slider"></span></label>
+          </div>
+          <div class="toggle-row">
+            <span>Backup Videos (MP4, MOV, MKV)</span>
+            <label class="switch"><input id="bk-videos" type="checkbox"><span class="slider"></span></label>
+          </div>
+          <label class="field" style="margin-top:6px;">
+            <span>Upload Network</span>
+            <select id="bk-upload-network">
+              <option value="wifi_and_mobile">Wi-Fi + Mobile Data</option>
+              <option value="wifi_only">Wi-Fi Only</option>
+              <option value="mobile_only">Mobile Data Only</option>
+            </select>
+          </label>
+          <label class="field" style="margin-top:10px;">
+            <span>Upload Mode</span>
+            <select id="bk-upload-mode">
+              <option value="original">Original Quality (Uncompressed Document)</option>
+              <option value="media">Telegram Media (Compressed Photo / Streamable Video)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Folder Filter (optional, comma-separated, e.g. Camera, Pictures)</span>
+            <input id="bk-folders" type="text" placeholder="Leave empty to backup all media folders">
+          </label>
+          <button id="btn-save-backup-rules" class="btn primary full sm">Apply Backup Settings</button>
+        </div>
+
+        <div class="card">
+          <h3>Recent Backup Activity</h3>
+          <div id="bk-recent-list" class="list-stack compact"></div>
+        </div>
+      </section>
+
+      <!-- TAB 4: SETTINGS (API, LOCALSEND, CREDENTIALS) -->
+      <section id="tab-settings" class="tab-panel hidden">
+        <div class="card" id="settings-account-card">
+          <div class="row-between">
+            <div>
+              <strong id="set-user-name">Telegram Account</strong>
+              <p id="set-user-meta" class="muted small">Not signed in</p>
+            </div>
+            <button id="btn-logout" class="btn danger sm">Log Out</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>24/7 Background Auto-Upload</h3>
+          <div class="toggle-row">
+            <div>
+              <strong>Background Auto-Upload (24/7)</strong>
+              <p class="muted small">Runs silently every 5 min with no notification</p>
+            </div>
+            <label class="switch"><input id="set-bk-enabled" type="checkbox"><span class="slider"></span></label>
+          </div>
+          <div class="grid2" style="margin-top:8px;">
+            <label class="field">
+              <span>Upload Network</span>
+              <select id="set-upload-network">
+                <option value="wifi_and_mobile">Wi-Fi + Mobile Data</option>
+                <option value="wifi_only">Wi-Fi Only</option>
+                <option value="mobile_only">Mobile Data Only</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Check Every (Min)</span>
+              <input id="set-bk-interval" type="number" inputmode="numeric" value="5" min="1" max="1440">
+            </label>
+          </div>
+          <div class="toggle-row">
+            <span>Silent Background (Zero Notification)</span>
+            <label class="switch"><input id="set-silent-bg" type="checkbox"><span class="slider"></span></label>
+          </div>
+          <button type="button" id="btn-set-battery" class="btn sm ghost full" style="margin-top:6px;">Allow Unrestricted 24/7 Background (Battery)</button>
+        </div>
+
+        <div class="card">
+          <h3>Telegram MTProto API Credentials</h3>
+          <label class="field">
+            <span>API ID</span>
+            <input id="set-api-id" type="number" inputmode="numeric" placeholder="my.telegram.org API ID">
+          </label>
+          <label class="field">
+            <span>API Hash</span>
+            <div class="input-with-btn">
+              <input id="set-api-hash" type="password" placeholder="my.telegram.org API Hash">
+              <button type="button" class="icon-btn-sm toggle-secret" data-target="set-api-hash">Show</button>
+            </div>
+          </label>
+          <label class="field">
+            <span>SOCKS5 Proxy URL (optional)</span>
+            <input id="set-proxy" type="text" placeholder="socks5://user:pass@host:1080">
+          </label>
+        </div>
+
+        <div class="card">
+          <h3>Upload API &amp; Bot Credentials</h3>
+          <label class="field">
+            <span>Active Upload Provider</span>
+            <select id="set-upload-provider">
+              <option value="mtproto">Telegram MTProto (Logged-in Account)</option>
+              <option value="bot_api">Telegram Bot API / Local Bot API Server</option>
+              <option value="custom_api">Custom HTTP Upload API</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Bot Routing Mode (2 Bots in Channel)</span>
+            <select id="set-route-mode">
+              <option value="auto">Auto (Local Server if online, else Cloud Bot #2)</option>
+              <option value="local_only">Local Bot API Only (Bot #1)</option>
+              <option value="cloud_only">Cloud Bot Only (Bot #2 • No Local Server)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Private Channel / Chat ID</span>
+            <input id="set-bot-chat" type="text" placeholder="-1001234567890 or @channel">
+          </label>
+          <label class="field">
+            <span>Bot #1 Token (Local Bot API • up to 2GB)</span>
+            <div class="input-with-btn">
+              <input id="set-bot-token" type="password" placeholder="Local Server Bot Token">
+              <button type="button" class="icon-btn-sm toggle-secret" data-target="set-bot-token">Show</button>
+            </div>
+          </label>
+          <label class="field">
+            <span>Local Bot API Server URL</span>
+            <div class="input-with-btn">
+              <input id="set-bot-url" type="url" placeholder="http://192.168.0.148:8081">
+              <button type="button" id="btn-set-detect-bot" class="icon-btn-sm">Auto-Detect</button>
+            </div>
+          </label>
+          <div id="set-bot-discovered" class="chip-row hidden"></div>
+          <label class="field">
+            <span>Bot #2 Token (Cloud Direct • No Local Server, &le;50MB)</span>
+            <div class="input-with-btn">
+              <input id="set-cloud-bot-token" type="password" placeholder="Direct Telegram Cloud Bot Token">
+              <button type="button" class="icon-btn-sm toggle-secret" data-target="set-cloud-bot-token">Show</button>
+            </div>
+          </label>
+          <div class="btn-row" style="margin-bottom:10px;">
+            <button type="button" id="btn-set-test-bot" class="btn sm ghost flex1">Test Local #1</button>
+            <button type="button" id="btn-set-test-cloud" class="btn sm ghost flex1">Test Cloud #2</button>
+          </div>
+          <label class="field">
+            <span>Custom Upload Endpoint URL</span>
+            <input id="set-custom-url" type="url" placeholder="https://example.com/api/upload">
+          </label>
+          <label class="field">
+            <span>Custom Upload API Key / Bearer Token</span>
+            <div class="input-with-btn">
+              <input id="set-custom-key" type="password" placeholder="Secret API key or token">
+              <button type="button" class="icon-btn-sm toggle-secret" data-target="set-custom-key">Show</button>
+            </div>
+          </label>
+        </div>
+
+        <div class="card">
+          <h3>LocalSend &amp; Local Share API</h3>
+          <label class="field">
+            <span>This Device Alias</span>
+            <input id="set-ls-alias" type="text" placeholder="TeleVault Android">
+          </label>
+          <div class="btn-row" style="margin-bottom:10px;">
+            <button id="btn-ls-discover" class="btn sm ghost flex1">Scan Wi-Fi Devices</button>
+            <button id="btn-ls-test" class="btn sm ghost">Test Target</button>
+          </div>
+          <div id="ls-discovered-list" class="chip-row hidden"></div>
+          <div class="grid2">
+            <label class="field">
+              <span>Target Host / IP</span>
+              <input id="set-ls-host" type="text" placeholder="192.168.1.100">
+            </label>
+            <label class="field">
+              <span>Port</span>
+              <input id="set-ls-port" type="number" inputmode="numeric" value="53317">
+            </label>
+          </div>
+          <div class="grid2">
+            <label class="field">
+              <span>Protocol</span>
+              <select id="set-ls-scheme">
+                <option value="https">HTTPS (LocalSend v2)</option>
+                <option value="http">HTTP</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>PIN / API Token</span>
+              <input id="set-ls-pin" type="password" placeholder="Optional PIN/Token">
+            </label>
+          </div>
+
+          <hr class="sep">
+          <div class="toggle-row">
+            <div>
+              <strong>Built-in Phone Local API Server</strong>
+              <p id="set-lan-url" class="muted small">Disabled</p>
+            </div>
+            <label class="switch"><input id="set-lan-enabled" type="checkbox"><span class="slider"></span></label>
+          </div>
+          <div class="grid2" style="margin-top:8px;">
+            <label class="field">
+              <span>Local API Port</span>
+              <input id="set-lan-port" type="number" inputmode="numeric" value="8787">
+            </label>
+            <label class="field">
+              <span>Local API Key</span>
+              <input id="set-lan-key" type="text">
+            </label>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Storage, Cache &amp; Diagnostics</h3>
+          <div class="row-between" style="margin-bottom:10px;">
+            <span>Cached Media &amp; Thumbnails: <strong id="set-cache-info">0 MB</strong></span>
+            <button id="btn-clear-cache" class="btn sm ghost">Clear</button>
+          </div>
+          <label class="field">
+            <span>Max Cache Size (MB)</span>
+            <input id="set-max-cache" type="number" inputmode="numeric" value="120">
+          </label>
+          <button id="btn-toggle-logs" class="btn sm ghost full">Show Rust Engine Logs</button>
+          <pre id="logs-box" class="logs-box hidden"></pre>
+        </div>
+
+        <button id="btn-save-settings" class="btn primary full lg-btn">Save All Settings</button>
+      </section>
+    </main>
+
+    <!-- BOTTOM TAB BAR -->
+    <nav class="bottom-nav">
+      <button class="nav-btn active" data-tab="channels">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+        <span>Channels</span>
+      </button>
+      <button class="nav-btn" data-tab="media">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+        <span>Media</span>
+      </button>
+      <button class="nav-btn" data-tab="backup">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+        <span>Backup</span>
+      </button>
+      <button class="nav-btn" data-tab="settings">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <span>Settings</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- LIGHTBOX VIEWER MODAL -->
+  <div id="lightbox" class="lightbox hidden">
+    <div class="lb-top">
+      <div class="lb-meta">
+        <strong id="lb-title">Media</strong>
+        <span id="lb-subtitle" class="muted small"></span>
+      </div>
+      <div class="topbar-actions">
+        <span id="lb-counter" class="badge info">1 / 1</span>
+        <button id="lb-close" class="icon-btn">✕</button>
+      </div>
+    </div>
+    <div class="lb-stage-wrap">
+      <button id="lb-prev" class="lb-nav-btn left" title="Previous">‹</button>
+      <div id="lb-stage" class="lb-stage"></div>
+      <button id="lb-next" class="lb-nav-btn right" title="Next">›</button>
+    </div>
+    <div id="lb-caption" class="lb-caption hidden"></div>
+    <div class="lb-actions">
+      <button id="lb-save" class="btn primary flex1">Save to Phone</button>
+      <button id="lb-localsend" class="btn ghost flex1">LocalSend</button>
+    </div>
+  </div>
+
+  <!-- MODAL PICKER (Backup channel / LocalSend target) -->
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div class="modal-sheet">
+      <div class="row-between" style="margin-bottom:10px;">
+        <h3 id="modal-title">Select</h3>
+        <button id="modal-close" class="icon-btn">✕</button>
+      </div>
+      <input id="modal-search" type="search" placeholder="Search channels or groups..." class="hidden" style="margin-bottom:10px;">
+      <div id="modal-body" class="list-stack"></div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
