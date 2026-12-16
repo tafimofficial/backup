@@ -26,6 +26,8 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
+    #[serde(default)]
+    pub config_version: u32,
     pub api_id: i32,
     pub api_hash: String,
     pub proxy_url: String,
@@ -68,7 +70,7 @@ pub struct AppConfig {
     pub local_api_port: u16,
     pub local_api_key: String,
 
-    // Cache settings (low-end device friendly defaults)
+    // Cache settings (~2 GB default)
     pub max_cache_mb: u64,
 }
 
@@ -80,6 +82,7 @@ impl Default for AppConfig {
             .map(char::from)
             .collect();
         Self {
+            config_version: 2,
             api_id: 0,
             api_hash: String::new(),
             proxy_url: String::new(),
@@ -111,7 +114,7 @@ impl Default for AppConfig {
             local_api_enabled: false,
             local_api_port: 8787,
             local_api_key: token,
-            max_cache_mb: 120,
+            max_cache_mb: 2048,
         }
     }
 }
@@ -162,6 +165,7 @@ pub struct AppPaths {
     pub file_cache_dir: PathBuf,
     pub config_path: PathBuf,
     pub session_path: PathBuf,
+    pub me_path: PathBuf,
     pub backup_state_path: PathBuf,
 }
 
@@ -175,6 +179,7 @@ impl AppPaths {
         Self {
             config_path: data_dir.join("config.json"),
             session_path: data_dir.join("session.json"),
+            me_path: data_dir.join("me.json"),
             backup_state_path: data_dir.join("backup_state.json"),
             data_dir,
             cache_dir,
@@ -206,6 +211,17 @@ impl ConfigStore {
         }
         if config.local_api_key.trim().is_empty() {
             config.local_api_key = AppConfig::default().local_api_key;
+        }
+        if config.config_version < 2 {
+            if config.max_cache_mb <= 256 {
+                config.max_cache_mb = 2048;
+            }
+            config.config_version = 2;
+            if paths.config_path.exists() {
+                if let Ok(bytes) = serde_json::to_vec_pretty(&config) {
+                    let _ = atomic_write(&paths.config_path, &bytes);
+                }
+            }
         }
         if !paths.config_path.exists() {
             if let Ok(bytes) = serde_json::to_vec_pretty(&config) {

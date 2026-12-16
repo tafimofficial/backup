@@ -19,6 +19,7 @@ pub struct BackupStatusSnapshot {
     pub upload_provider: String,
     pub state_label: String,
     pub current_file: Option<String>,
+    pub pending_count: usize,
     pub queue_total: usize,
     pub queue_done_in_run: usize,
     pub total_uploaded_count: u64,
@@ -36,6 +37,7 @@ pub struct BackupEngine {
     notify: Notify,
     run_lock: Mutex<()>,
     live: RwLock<LiveProgress>,
+    pending_cache: RwLock<(u64, usize)>,
 }
 
 #[derive(Clone, Default)]
@@ -60,7 +62,12 @@ impl BackupEngine {
                 state_label: "Idle".to_string(),
                 ..Default::default()
             }),
+            pending_cache: RwLock::new((0, 0)),
         })
+    }
+
+    pub async fn invalidate_pending_cache(&self) {
+        *self.pending_cache.write().await = (0, 0);
     }
 
     pub fn trigger_scan(&self) {
@@ -104,7 +111,31 @@ impl BackupEngine {
         let target_label = if cfg.upload_provider == "bot_api" && !cfg.bot_chat_id.trim().is_empty() {
             cfg.bot_chat_id.clone()
         } else {
-            cfg.backup_chat_title
+            cfg.backup_chat_title.clone()
+        };
+
+        let pending_count = if live.running {
+            live.queue_total.saturating_sub(live.queue_done_in_run)
+        } else {
+            let now = now_secs();
+            let (cached_ts, cached_cnt) = *self.pending_cache.read().await;
+            if now.saturating_sub(cached_ts) < 10 && cached_ts > 0 {
+                cached_cnt
+            } else {
+                let inc_p = cfg.backup_photos;
+                let inc_v = cfg.backup_videos;
+                let cfg_clone = cfg.clone();
+                let st_clone = st.clone();
+                let computed = tokio::task::spawn_blocking(move || {
+                    android_bridge::scan_device_media(inc_p, inc_v)
+                        .map(|list| filter_pending_items(&cfg_clone, &st_clone, list).len())
+                        .unwrap_or(cached_cnt)
+                })
+                .await
+                .unwrap_or(cached_cnt);
+                *self.pending_cache.write().await = (now, computed);
+                computed
+            }
         };
 
         BackupStatusSnapshot {
@@ -119,6 +150,7 @@ impl BackupEngine {
                 live.state_label
             },
             current_file: live.current_file,
+            pending_count,
             queue_total: live.queue_total,
             queue_done_in_run: live.queue_done_in_run,
             total_uploaded_count: st.total_uploaded_count,
@@ -137,6 +169,7 @@ impl BackupEngine {
             st.failed_keys.clear();
         }
         let _ = self.config.save_backup_state();
+        self.invalidate_pending_cache().await;
         self.trigger_scan();
     }
 
@@ -237,38 +270,9 @@ impl BackupEngine {
             }
         };
 
-        let pending: Vec<_> = {
+        let pending = {
             let st = self.config.backup_state.read().unwrap();
-            let folder_filters: Vec<String> = cfg
-                .backup_folders
-                .iter()
-                .map(|s| s.trim().to_ascii_lowercase())
-                .filter(|s| !s.is_empty())
-                .collect();
-
-            items
-                .into_iter()
-                .filter(|item| {
-                    // Skip files saved by TeleVault itself to avoid backup loops!
-                    let b_lower = item.bucket.to_ascii_lowercase();
-                    let p_lower = item.path.to_ascii_lowercase();
-                    if b_lower.contains("televault") || p_lower.contains("/televault/") {
-                        return false;
-                    }
-                    if item.size == 0 || item.size > 1_950_000_000 {
-                        return false;
-                    }
-                    if !folder_filters.is_empty()
-                        && !folder_filters
-                            .iter()
-                            .any(|f| b_lower.contains(f) || p_lower.contains(f))
-                    {
-                        return false;
-                    }
-                    let key = dedup_key(&item.name, item.size, item.date_modified);
-                    !st.uploaded_keys.contains(&key) && !st.failed_keys.contains(&key)
-                })
-                .collect()
+            filter_pending_items(&cfg, &st, items)
         };
 
         let total = pending.len();
@@ -280,6 +284,7 @@ impl BackupEngine {
         }
 
         if total == 0 {
+            *self.pending_cache.write().await = (now_secs(), 0);
             let mut live = self.live.write().await;
             live.running = false;
             live.current_file = None;
@@ -447,8 +452,13 @@ impl BackupEngine {
                     live.last_error = Some(err);
                 }
             }
+            {
+                let mut live = self.live.write().await;
+                live.queue_done_in_run = idx + 1;
+            }
         }
 
+        self.invalidate_pending_cache().await;
         let final_cfg = self.config.get_config();
         let mut live = self.live.write().await;
         live.running = false;
@@ -483,6 +493,42 @@ fn check_network_blocked(cfg: &crate::config::AppConfig, net_type: &str) -> Opti
         "mobile_only" if net_type != "mobile" => Some("Waiting for Mobile Data"),
         _ => None,
     }
+}
+
+fn filter_pending_items(
+    cfg: &crate::config::AppConfig,
+    st: &crate::config::BackupState,
+    items: Vec<android_bridge::DeviceMediaItem>,
+) -> Vec<android_bridge::DeviceMediaItem> {
+    let folder_filters: Vec<String> = cfg
+        .backup_folders
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    items
+        .into_iter()
+        .filter(|item| {
+            let b_lower = item.bucket.to_ascii_lowercase();
+            let p_lower = item.path.to_ascii_lowercase();
+            if b_lower.contains("televault") || p_lower.contains("/televault/") {
+                return false;
+            }
+            if item.size == 0 || item.size > 1_950_000_000 {
+                return false;
+            }
+            if !folder_filters.is_empty()
+                && !folder_filters
+                    .iter()
+                    .any(|f| b_lower.contains(f) || p_lower.contains(f))
+            {
+                return false;
+            }
+            let key = dedup_key(&item.name, item.size, item.date_modified);
+            !st.uploaded_keys.contains(&key) && !st.failed_keys.contains(&key)
+        })
+        .collect()
 }
 
 fn is_transient_error(err: &str) -> bool {

@@ -247,6 +247,10 @@
               <strong id="bk-stat-count">0</strong>
             </div>
             <div class="stat-box">
+              <span class="muted small">Remaining</span>
+              <strong id="bk-stat-pending">0</strong>
+            </div>
+            <div class="stat-box">
               <span class="muted small">Total Data</span>
               <strong id="bk-stat-bytes">0 MB</strong>
             </div>
@@ -483,9 +487,17 @@
             <span>Cached Media &amp; Thumbnails: <strong id="set-cache-info">0 MB</strong></span>
             <button id="btn-clear-cache" class="btn sm ghost">Clear</button>
           </div>
+          <div class="row-between" style="margin-bottom:10px; gap:8px; flex-wrap:wrap;">
+            <span id="set-local-record-info" class="small">Local Record: 0 uploaded files saved on this phone</span>
+            <div class="btn-row">
+              <button id="btn-export-record" type="button" class="btn sm ghost">Export</button>
+              <button id="btn-import-record" type="button" class="btn sm ghost">Restore</button>
+              <input id="inp-import-record" type="file" accept=".json,application/json" class="hidden">
+            </div>
+          </div>
           <label class="field">
-            <span>Max Cache Size (MB)</span>
-            <input id="set-max-cache" type="number" inputmode="numeric" value="120">
+            <span>Max Cache Size (MB, 2048 = 2 GB)</span>
+            <input id="set-max-cache" type="number" inputmode="numeric" value="2048">
           </label>
           <button id="btn-toggle-logs" class="btn sm ghost full">Show Rust Engine Logs</button>
           <pre id="logs-box" class="logs-box hidden"></pre>

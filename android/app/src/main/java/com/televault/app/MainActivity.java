@@ -141,6 +141,18 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onStop() {
+        super.onStop();
+        NativeBridge.nativeFlush();
+    }
+
+    @Override
+    protected void onDestroy() {
+        NativeBridge.nativeFlush();
+        super.onDestroy();
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         NativeBridge.attachActivity(this);

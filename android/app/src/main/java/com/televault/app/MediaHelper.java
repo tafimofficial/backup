@@ -106,10 +106,10 @@ public final class MediaHelper {
         }
         ContentResolver cr = ctx.getContentResolver();
         if (includePhotos) {
-            queryMediaCollection(ctx, cr, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "photo", arr, 500);
+            queryMediaCollection(ctx, cr, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "photo", arr, 5000);
         }
         if (includeVideos) {
-            queryMediaCollection(ctx, cr, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "video", arr, 350);
+            queryMediaCollection(ctx, cr, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "video", arr, 2000);
         }
         return arr.toString();
     }

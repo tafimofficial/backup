@@ -117,8 +117,14 @@ impl FileSession {
                 .dc_options
                 .get(&home_dc)
                 .and_then(|d| d.auth_key)
-                .is_some();
-            let has_self = guard.peer_infos.contains_key(&PeerId::self_user());
+                .is_some()
+                || guard.dc_options.values().any(|d| d.auth_key.is_some());
+            let has_self = guard.peer_infos.contains_key(&PeerId::self_user())
+                || guard
+                    .peer_infos
+                    .values()
+                    .any(|p| matches!(p, PeerInfo::User { is_self: Some(true), .. }))
+                || guard.updates_state.pts > 0;
             has_dc_key && has_self
         } else {
             false
@@ -166,7 +172,19 @@ impl Session for FileSession {
     }
 
     fn peer(&self, peer: PeerId) -> BoxFuture<'_, Result<Option<PeerInfo>, Self::Error>> {
-        Box::pin(async move { Ok(self.lock_data()?.peer_infos.get(&peer).cloned()) })
+        Box::pin(async move {
+            let guard = self.lock_data()?;
+            if peer == PeerId::self_user() {
+                if let Some(found) = guard
+                    .peer_infos
+                    .values()
+                    .find(|p| matches!(p, PeerInfo::User { is_self: Some(true), .. }))
+                {
+                    return Ok(Some(found.clone()));
+                }
+            }
+            Ok(guard.peer_infos.get(&peer).cloned())
+        })
     }
 
     fn cache_peer(&self, peer: PeerInfo) -> BoxFuture<'_, Result<(), Self::Error>> {

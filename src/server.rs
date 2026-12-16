@@ -69,6 +69,8 @@ pub async fn start_local_server(state: AppState) -> Result<u16, String> {
         .route("/api/backup/status", get(api_backup_status))
         .route("/api/backup/scan", post(api_backup_scan))
         .route("/api/backup/retry", post(api_backup_retry))
+        .route("/api/backup/export", post(api_backup_export))
+        .route("/api/backup/import", post(api_backup_import))
         .route("/api/device/status", get(api_device_status))
         .route("/api/device/permissions", post(api_request_permissions))
         .route("/api/device/battery", post(api_request_battery))
@@ -429,8 +431,8 @@ async fn api_media_stream(
                 Err(e) => return (StatusCode::BAD_GATEWAY, e).into_response(),
             };
 
-            // If small image document (<=15MB), cache it on disk so lightbox & repeat views are instant!
-            if total > 0 && total <= 15 * 1024 * 1024 && mime.starts_with("image/") {
+            // If image document (<=50MB), cache it on disk so lightbox & repeat views are instant!
+            if total > 0 && total <= 50 * 1024 * 1024 && mime.starts_with("image/") {
                 if client.download_media(&doc, &cache_path).await.is_ok() {
                     st.thumb.enforce_cache_budget();
                     if let Ok(meta) = tokio::fs::metadata(&cache_path).await {
@@ -740,6 +742,68 @@ async fn api_backup_retry(
     Json(serde_json::json!({ "ok": true })).into_response()
 }
 
+async fn api_backup_export(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if !check_auth(&st, &headers, q.token.as_deref()) {
+        return unauth_json();
+    }
+    if let Err(e) = st.config.save_backup_state() {
+        return err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e}"));
+    }
+    let src = st
+        .config
+        .paths
+        .backup_state_path
+        .to_string_lossy()
+        .to_string();
+    let res = tokio::task::spawn_blocking(move || {
+        android_bridge::save_file_to_gallery(
+            &src,
+            "TeleVault_Backup_Record.json",
+            "application/json",
+            "file",
+        )
+    })
+    .await;
+    match res {
+        Ok(Ok(saved)) => Json(serde_json::json!({ "ok": true, "saved": saved })).into_response(),
+        Ok(Err(e)) => err_json(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e}")),
+    }
+}
+
+async fn api_backup_import(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(imported): Json<crate::config::BackupState>,
+) -> Response {
+    if !check_auth(&st, &headers, q.token.as_deref()) {
+        return unauth_json();
+    }
+    let added = {
+        let mut cur = st.config.backup_state.write().unwrap();
+        let before = cur.uploaded_keys.len();
+        cur.uploaded_keys.extend(imported.uploaded_keys);
+        let added = cur.uploaded_keys.len().saturating_sub(before);
+        cur.total_uploaded_count = cur
+            .total_uploaded_count
+            .max(cur.uploaded_keys.len() as u64);
+        cur.total_uploaded_bytes = cur.total_uploaded_bytes.max(imported.total_uploaded_bytes);
+        added
+    };
+    if let Err(e) = st.config.save_backup_state() {
+        return err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e}"));
+    }
+    st.backup.invalidate_pending_cache().await;
+    st.config
+        .add_log("INFO", format!("Imported {added} uploaded record key(s)"));
+    Json(serde_json::json!({ "ok": true, "added": added })).into_response()
+}
+
 async fn api_device_status(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -824,6 +888,7 @@ async fn api_save_settings(
         st.tg.reset_connection().await;
     }
 
+    st.backup.invalidate_pending_cache().await;
     st.lan.sync_with_config().await;
     if new_cfg.backup_enabled {
         android_bridge::set_backup_service_state(

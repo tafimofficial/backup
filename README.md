@@ -12,7 +12,8 @@
 - **Dual-Bot Auto-Backup for Private Channels**:
   - **Bot #1 (Local Bot API Server)**: Connects to your self-hosted/Docker Telegram Bot API server (e.g., `http://192.168.1.50:8081`) for fast LAN uploads up to **2 GB**.
   - **Bot #2 (Cloud Direct)**: Connects directly to `https://api.telegram.org` when away from home or when the local server is offline (files `> 49 MB` are safely deferred until your local server is back online).
-- **24/7 Silent Background Auto-Upload**: Checks every **5 minutes** via Android `JobScheduler` + `BootReceiver` with **zero persistent notifications**, configurable **Upload Network** (`Wi-Fi + Mobile Data`, `Wi-Fi Only`, `Mobile Data Only`), automatic `429 Too Many Requests` (`retry_after`) backoff, and deduplication.
+- **24/7 Silent Background Auto-Upload**: Checks every **5 minutes** via Android `JobScheduler` + `BootReceiver` with **zero persistent notifications**, configurable **Upload Network** (`Wi-Fi + Mobile Data`, `Wi-Fi Only`, `Mobile Data Only`), automatic `429 Too Many Requests` (`retry_after`) backoff, live **Remaining** upload count, and per-device **Local Backup Record** (`backup_state.json`) preserved across app updates (with one-tap **Export** / **Restore** in **Settings**).
+- **Large LRU Media Cache**: Default **2 GB (`2048 MB`)** local thumbnail & media cache (configurable in **Settings → Storage, Cache & Diagnostics**).
 - **LocalSend v2 & Built-in Phone LAN API**: Send Telegram media directly to LocalSend receivers on Wi-Fi, or enable the phone's built-in LAN upload/LocalSend API server (`:8787`) protected by an API key.
 
 ---

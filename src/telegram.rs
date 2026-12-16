@@ -1,4 +1,4 @@
-use crate::config::ConfigStore;
+use crate::config::{atomic_write, ConfigStore};
 use crate::session::FileSession;
 use grammers_client::media::{Attribute, Media, PhotoSize};
 use grammers_client::message::{InputMessage, Message};
@@ -8,7 +8,7 @@ use grammers_mtsender::{ConnectionParams, SenderPool};
 use grammers_session::types::{PeerId, PeerRef};
 use grammers_session::Session;
 use grammers_tl_types as tl;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
@@ -16,7 +16,7 @@ use std::time::Duration;
 use tokio::sync::{Mutex, RwLock};
 use tokio::task::JoinHandle;
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct UserSummary {
     pub id: i64,
     pub first_name: String,
@@ -132,6 +132,9 @@ pub struct TelegramManager {
 impl TelegramManager {
     pub fn new(config: Arc<ConfigStore>) -> Arc<Self> {
         let session = Arc::new(FileSession::load_or_new(config.paths.session_path.clone()));
+        let persisted_me: Option<UserSummary> = std::fs::read(&config.paths.me_path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok());
         Arc::new(Self {
             config,
             session,
@@ -142,8 +145,15 @@ impl TelegramManager {
             peers_cache: RwLock::new(HashMap::new()),
             dialogs_cache: RwLock::new(Vec::new()),
             msg_cache: RwLock::new(MessageCache::new()),
-            cached_me: RwLock::new(None),
+            cached_me: RwLock::new(persisted_me),
         })
+    }
+
+    async fn persist_me(&self, summary: UserSummary) {
+        if let Ok(bytes) = serde_json::to_vec(&summary) {
+            let _ = atomic_write(&self.config.paths.me_path, &bytes);
+        }
+        *self.cached_me.write().await = Some(summary);
     }
 
     pub async fn get_client(&self) -> Result<Client, String> {
@@ -256,7 +266,9 @@ impl TelegramManager {
             };
         }
 
-        if !self.session.has_auth_key() {
+        let has_key = self.session.has_auth_key();
+        let cached_user = self.cached_me.read().await.clone();
+        if !has_key && cached_user.is_none() {
             return AuthResponse {
                 state: "logged_out".to_string(),
                 hint: None,
@@ -269,7 +281,8 @@ impl TelegramManager {
         match self.get_client().await {
             Ok(client) => match client.is_authorized().await {
                 Ok(true) => {
-                    let me = self.fetch_me(&client).await.ok();
+                    let me = self.fetch_me(&client).await.ok().or(cached_user);
+                    let _ = self.session.save_now();
                     AuthResponse {
                         state: "authorized".to_string(),
                         hint: None,
@@ -278,34 +291,40 @@ impl TelegramManager {
                         message: None,
                     }
                 }
-                Ok(false) => AuthResponse {
-                    state: "logged_out".to_string(),
-                    hint: None,
-                    phone: None,
-                    user: None,
-                    message: None,
-                },
-                Err(e) => {
-                    // Offline or transient network error, return cached user if session exists
-                    let cached = self.cached_me.read().await.clone();
+                Ok(false) => {
+                    // Only treat as logged out when Telegram explicitly says unauthorized (401)
                     AuthResponse {
-                        state: if cached.is_some() {
+                        state: "logged_out".to_string(),
+                        hint: None,
+                        phone: None,
+                        user: None,
+                        message: None,
+                    }
+                }
+                Err(e) => {
+                    // Offline or transient reconnect error: NEVER kick the user back to Login if key exists!
+                    AuthResponse {
+                        state: if has_key || cached_user.is_some() {
                             "authorized".to_string()
                         } else {
                             "logged_out".to_string()
                         },
                         hint: None,
-                        phone: None,
-                        user: cached,
+                        phone: cached_user.as_ref().map(|u| u.phone.clone()),
+                        user: cached_user,
                         message: Some(format!("Connection warning: {e}")),
                     }
                 }
             },
             Err(e) => AuthResponse {
-                state: "logged_out".to_string(),
+                state: if has_key || cached_user.is_some() {
+                    "authorized".to_string()
+                } else {
+                    "logged_out".to_string()
+                },
                 hint: None,
-                phone: None,
-                user: None,
+                phone: cached_user.as_ref().map(|u| u.phone.clone()),
+                user: cached_user,
                 message: Some(e),
             },
         }
@@ -323,7 +342,7 @@ impl TelegramManager {
             username: user.username().unwrap_or("").to_string(),
             phone: user.phone().unwrap_or("").to_string(),
         };
-        *self.cached_me.write().await = Some(summary.clone());
+        self.persist_me(summary.clone()).await;
         Ok(summary)
     }
 
@@ -391,7 +410,6 @@ impl TelegramManager {
         let client = self.get_client().await?;
         match client.sign_in(&token, &code).await {
             Ok(user) => {
-                let _ = self.session.save_now();
                 let summary = UserSummary {
                     id: user.id().bare_id_unchecked(),
                     first_name: user.first_name().unwrap_or("").to_string(),
@@ -399,7 +417,8 @@ impl TelegramManager {
                     username: user.username().unwrap_or("").to_string(),
                     phone: user.phone().unwrap_or("").to_string(),
                 };
-                *self.cached_me.write().await = Some(summary.clone());
+                self.persist_me(summary.clone()).await;
+                let _ = self.session.save_now();
                 *self.pending_phone.lock().await = None;
                 self.config.add_log("INFO", "Signed in successfully with OTP");
                 Ok(AuthResponse {
@@ -449,7 +468,6 @@ impl TelegramManager {
 
         match client.check_password(pw_token, password.as_bytes()).await {
             Ok(user) => {
-                let _ = self.session.save_now();
                 let summary = UserSummary {
                     id: user.id().bare_id_unchecked(),
                     first_name: user.first_name().unwrap_or("").to_string(),
@@ -457,7 +475,8 @@ impl TelegramManager {
                     username: user.username().unwrap_or("").to_string(),
                     phone: user.phone().unwrap_or("").to_string(),
                 };
-                *self.cached_me.write().await = Some(summary.clone());
+                self.persist_me(summary.clone()).await;
+                let _ = self.session.save_now();
                 *self.pending_phone.lock().await = None;
                 self.config.add_log("INFO", "Signed in with 2FA password");
                 Ok(AuthResponse {
@@ -489,6 +508,7 @@ impl TelegramManager {
         }
         self.reset_connection().await;
         let _ = self.session.clear();
+        let _ = std::fs::remove_file(&self.config.paths.me_path);
         self.cancel_pending_login().await;
         *self.cached_me.write().await = None;
         self.peers_cache.write().await.clear();

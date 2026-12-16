@@ -792,13 +792,24 @@
       el("bk-enabled").checked = !!b.enabled;
       el("bk-target-name").textContent = b.target_chat_title || "Tap Choose to select channel";
       el("bk-stat-count").textContent = b.total_uploaded_count || 0;
+      el("bk-stat-pending").textContent = b.pending_count || 0;
       el("bk-stat-bytes").textContent = fmtBytes(b.total_uploaded_bytes || 0);
       el("bk-stat-failed").textContent = b.failed_count || 0;
       el("btn-backup-retry").classList.toggle("hidden", !(b.failed_count > 0));
       el("backup-state-pill").textContent = b.state_label || "Idle";
       el("backup-state-pill").className = "badge " + (b.running ? "info" : (b.last_error ? "err" : (b.enabled ? "ok" : "")));
       el("topbar-sync-badge").classList.toggle("hidden", !b.running);
-      el("backup-current-file").textContent = b.current_file ? ("Uploading: " + b.current_file) : (b.last_error || "Monitors phone images & videos");
+      var statusMsg = b.last_error || ((b.pending_count > 0) ? (b.pending_count + " photos/videos remaining to upload") : "All gallery photos & videos backed up");
+      if (b.running) {
+        var totalInRun = b.queue_total || b.pending_count || 0;
+        var posInRun = Math.min((b.queue_done_in_run || 0) + 1, Math.max(totalInRun, 1));
+        statusMsg = "Uploading " + posInRun + " / " + totalInRun + " (" + (b.pending_count || 0) + " left): " + (b.current_file || "");
+      }
+      el("backup-current-file").textContent = statusMsg;
+      var recEl = el("set-local-record-info");
+      if (recEl) {
+        recEl.textContent = "Local Record: " + (b.total_uploaded_count || 0) + " uploaded files saved on this phone";
+      }
 
       if (!pollOnly && state.settings) {
         el("bk-photos").checked = !!state.settings.backup_photos;
@@ -1049,7 +1060,7 @@
     el("set-lan-enabled").checked = !!s.local_api_enabled;
     el("set-lan-port").value = s.local_api_port || 8787;
     el("set-lan-key").value = s.local_api_key || "";
-    el("set-max-cache").value = s.max_cache_mb || 120;
+    el("set-max-cache").value = s.max_cache_mb || 2048;
     el("set-cache-info").textContent = fmtBytes(sdata.cache_bytes || 0) + " (" + (sdata.cache_count || 0) + " items)";
     el("set-lan-url").textContent = s.local_api_enabled
       ? ("Listening: http://" + (sdata.local_ip || "127.0.0.1") + ":" + (s.local_api_port || 8787))
@@ -1107,7 +1118,7 @@
     cfg.local_api_enabled = el("set-lan-enabled").checked;
     cfg.local_api_port = parseInt(el("set-lan-port").value, 10) || 8787;
     cfg.local_api_key = el("set-lan-key").value.trim();
-    cfg.max_cache_mb = parseInt(el("set-max-cache").value, 10) || 120;
+    cfg.max_cache_mb = parseInt(el("set-max-cache").value, 10) || 2048;
 
     saveConfigObj(cfg).then(function () {
       showToast("All settings saved!", "ok");
@@ -1175,6 +1186,47 @@
       showToast("Freed " + fmtBytes(d.freed_bytes), "ok");
       api("/api/settings").then(fillSettingsForm);
     });
+  };
+
+  el("btn-export-record").onclick = function () {
+    var btn = el("btn-export-record");
+    btn.disabled = true;
+    btn.textContent = "Saving...";
+    api("/api/backup/export", { method: "POST" }).then(function () {
+      btn.disabled = false;
+      btn.textContent = "Export";
+      showToast("Saved to Download/TeleVault/TeleVault_Backup_Record.json", "ok");
+    }).catch(function (e) {
+      btn.disabled = false;
+      btn.textContent = "Export";
+      showToast(e.message, "err");
+    });
+  };
+
+  el("btn-import-record").onclick = function () {
+    var inp = el("inp-import-record");
+    inp.value = "";
+    inp.click();
+  };
+
+  el("inp-import-record").onchange = function () {
+    var file = this.files && this.files[0];
+    if (!file) return;
+    var reader = new FileReader();
+    reader.onload = function () {
+      try {
+        var parsed = JSON.parse(String(reader.result || "{}"));
+        api("/api/backup/import", { method: "POST", json: parsed }).then(function (d) {
+          showToast("Restored " + (d.added || 0) + " local backup records", "ok");
+          refreshBackupStatus(true);
+        }).catch(function (e) {
+          showToast(e.message, "err");
+        });
+      } catch (err) {
+        showToast("Invalid backup record JSON file", "err");
+      }
+    };
+    reader.readAsText(file);
   };
 
   el("btn-toggle-logs").onclick = function () {
