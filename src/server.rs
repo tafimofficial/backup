@@ -72,6 +72,7 @@ pub async fn start_local_server(state: AppState) -> Result<u16, String> {
             post(api_media_localsend),
         )
         .route("/api/backup/status", get(api_backup_status))
+        .route("/api/backup/folders", get(api_backup_folders))
         .route("/api/backup/scan", post(api_backup_scan))
         .route("/api/backup/retry", post(api_backup_retry))
         .route("/api/backup/export", post(api_backup_export))
@@ -765,6 +766,63 @@ async fn api_backup_status(
     }
     let status = st.backup.status().await;
     Json(serde_json::json!({ "ok": true, "backup": status })).into_response()
+}
+
+#[derive(Deserialize)]
+struct BackupFoldersQuery {
+    token: Option<String>,
+    extra: Option<String>,
+}
+
+async fn api_backup_folders(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<BackupFoldersQuery>,
+) -> Response {
+    if !check_auth(&st, &headers, q.token.as_deref()) {
+        return unauth_json();
+    }
+    let mut cfg = st.config.get_config();
+    if let Some(extra) = q.extra.as_deref() {
+        for part in extra.split(['|', '\n']) {
+            let trimmed = part.trim();
+            if !trimmed.is_empty() && !cfg.backup_folders.iter().any(|x| x == trimmed) {
+                cfg.backup_folders.push(trimmed.to_string());
+            }
+        }
+    }
+    let effective_mode = if cfg.backup_folder_mode.trim().is_empty() {
+        if cfg.backup_folders.is_empty() {
+            "all_except_excluded".to_string()
+        } else {
+            "only_selected".to_string()
+        }
+    } else {
+        cfg.backup_folder_mode.trim().to_string()
+    };
+    let cfg_scan = cfg.clone();
+    let res = tokio::task::spawn_blocking(move || crate::backup::list_device_folder_stats(&cfg_scan))
+        .await;
+    match res {
+        Ok(Ok(folders)) => Json(serde_json::json!({
+            "ok": true,
+            "mode": effective_mode,
+            "backup_folders": cfg.backup_folders,
+            "excluded_folders": cfg.excluded_folders,
+            "folders": folders,
+        }))
+        .into_response(),
+        Ok(Err(e)) => Json(serde_json::json!({
+            "ok": false,
+            "error": e,
+            "mode": effective_mode,
+            "backup_folders": cfg.backup_folders,
+            "excluded_folders": cfg.excluded_folders,
+            "folders": [],
+        }))
+        .into_response(),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e}")),
+    }
 }
 
 async fn api_backup_scan(

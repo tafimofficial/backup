@@ -487,11 +487,44 @@
               <option value="media">Telegram Media (Compressed Photo / Streamable Video)</option>
             </select>
           </label>
-          <label class="field">
-            <span>Folder Filter (optional, comma-separated, e.g. Camera, Pictures)</span>
-            <input id="bk-folders" type="text" placeholder="Leave empty to backup all media folders">
-          </label>
-          <button id="btn-save-backup-rules" class="btn primary full sm">Apply Backup Settings</button>
+          <div class="folder-picker-section">
+            <div class="row-between" style="margin-bottom:8px;">
+              <div>
+                <div style="font-weight:700;font-size:13px;">Backup Folders Selection</div>
+                <div class="muted small">Choose which device folders to backup or skip</div>
+              </div>
+              <button type="button" id="btn-bk-folders-refresh" class="icon-btn-sm">Refresh</button>
+            </div>
+            <label class="field">
+              <span>Folder Selection Mode</span>
+              <select id="bk-folder-mode">
+                <option value="all_except_excluded">All Folders except Excluded (Auto-backup new folders)</option>
+                <option value="only_selected">Only Selected Folders (Skip everything else)</option>
+              </select>
+            </label>
+            <div class="chip-row" style="margin-bottom:8px;">
+              <button type="button" id="btn-bk-folders-all" class="chip">Include All</button>
+              <button type="button" id="btn-bk-folders-none" class="chip">Only Custom / Clear</button>
+              <button type="button" id="btn-bk-folders-no-ss" class="chip">Exclude Screenshots</button>
+            </div>
+            <input id="bk-folder-search" type="search" placeholder="Search folders (e.g. Camera, Downloads, WhatsApp)..." style="margin-bottom:6px;">
+            <div id="bk-folder-summary" class="muted small" style="margin-bottom:6px;">Loading folders...</div>
+            <div id="bk-folder-list" class="folder-picker-list"></div>
+            <div style="margin-top:10px;">
+              <div class="muted small" style="margin-bottom:4px;">Add custom folder path or keyword (include / exclude)</div>
+              <div class="input-with-btn" style="flex-wrap:wrap;">
+                <input id="bk-custom-folder-input" type="text" placeholder="e.g. D:\MyPhotos or Screenshots" style="min-width:160px;">
+                <select id="bk-custom-folder-action" style="width:auto;min-width:110px;">
+                  <option value="exclude">Exclude</option>
+                  <option value="include">Include</option>
+                </select>
+                <button type="button" id="btn-bk-add-custom-folder" class="icon-btn-sm">Add</button>
+              </div>
+              <div id="bk-custom-rules-chips" class="chip-row" style="margin-top:6px;"></div>
+            </div>
+            <div id="bk-folder-dirty-note" class="muted small hidden" style="color:var(--warn);margin-top:6px;">Folder selection changed — tap Apply Backup Settings below to save &amp; apply.</div>
+          </div>
+          <button id="btn-save-backup-rules" class="btn primary full sm" style="margin-top:12px;">Apply Backup Settings</button>
         </div>
 
         <div class="card">

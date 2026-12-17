@@ -203,6 +203,42 @@ pub fn scan_device_media_extended(
     Ok(items)
 }
 
+pub fn scan_win_extra_dirs(
+    dirs: &[String],
+    include_photos: bool,
+    include_videos: bool,
+    include_audio: bool,
+    include_docs: bool,
+    items: &mut Vec<DeviceMediaItem>,
+) {
+    let mut seen: HashSet<String> = items.iter().map(|i| i.path.clone()).collect();
+    for raw in dirs {
+        let p = Path::new(raw.trim());
+        if !p.exists() || !p.is_dir() {
+            continue;
+        }
+        let label = p
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(raw.trim())
+            .to_string();
+        walk_win_media(
+            p,
+            &label,
+            include_photos,
+            include_videos,
+            include_audio,
+            include_docs,
+            items,
+            &mut seen,
+            0,
+            8000,
+        );
+    }
+    items.sort_by(|a, b| b.date_modified.cmp(&a.date_modified));
+}
+
 pub fn get_local_ip() -> String {
     if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
         if sock.connect("8.8.8.8:80").is_ok() {

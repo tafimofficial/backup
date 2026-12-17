@@ -1208,7 +1208,6 @@
         el("bk-split-mb").value = state.settings.split_threshold_mb || 1900;
         el("bk-upload-network").value = state.settings.upload_network || (state.settings.backup_wifi_only ? "wifi_only" : "wifi_and_mobile");
         el("bk-upload-mode").value = state.settings.upload_mode || "original";
-        el("bk-folders").value = (state.settings.backup_folders || []).join(", ");
         el("bk-provider").value = state.settings.upload_provider || "mtproto";
         el("bk-route-mode").value = state.settings.bot_route_mode || "auto";
         el("bk-bot-chat").value = state.settings.bot_chat_id || "";
@@ -1216,6 +1215,8 @@
         el("bk-bot-url").value = state.settings.bot_api_url || "";
         el("bk-cloud-bot-token").value = state.settings.cloud_bot_token || "";
         syncBackupProviderVisibility();
+        syncFolderDraftFromSettings();
+        loadBackupFolders();
       }
 
       var rec = el("bk-recent-list");
@@ -1388,12 +1389,360 @@
     });
   }
 
+  var bkFolderDraft = {
+    mode: "all_except_excluded",
+    include: [],
+    exclude: [],
+    discovered: [],
+    dirty: false
+  };
+
+  function normFolderSlash(s) {
+    return String(s || "").trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  }
+
+  function jsFolderRuleMatches(bucketLc, dirLc, rawRule) {
+    var rule = normFolderSlash(rawRule);
+    if (!rule) return false;
+    var wildcardSub = false;
+    if (rule.slice(-2) === "/*") {
+      wildcardSub = true;
+      rule = rule.slice(0, -2).replace(/\/+$/, "");
+    }
+    if (!rule) return false;
+    if (rule.indexOf("/") !== -1) {
+      var exactOrSuffix = (dirLc === rule) || (dirLc.length > rule.length && dirLc.slice(-(rule.length + 1)) === "/" + rule);
+      if (wildcardSub) {
+        return exactOrSuffix || dirLc.indexOf(rule + "/") === 0;
+      }
+      return exactOrSuffix;
+    }
+    if (bucketLc === rule || bucketLc.indexOf(rule) !== -1) return true;
+    var segs = dirLc.split("/");
+    for (var i = 0; i < segs.length; i++) {
+      if (segs[i] === rule || segs[i].indexOf(rule) !== -1) return true;
+    }
+    return false;
+  }
+
+  function isFolderIncludedInDraft(f) {
+    var bLc = String(f.name || "").toLowerCase();
+    var dLc = normFolderSlash(f.folder_path || "");
+    for (var i = 0; i < bkFolderDraft.exclude.length; i++) {
+      if (jsFolderRuleMatches(bLc, dLc, bkFolderDraft.exclude[i])) return false;
+    }
+    if (bkFolderDraft.mode === "only_selected") {
+      for (var j = 0; j < bkFolderDraft.include.length; j++) {
+        if (jsFolderRuleMatches(bLc, dLc, bkFolderDraft.include[j])) return true;
+      }
+      return false;
+    }
+    return true;
+  }
+
+  function syncFolderDraftFromSettings() {
+    if (!state.settings) return;
+    var inc = (state.settings.backup_folders || []).slice();
+    var exc = (state.settings.excluded_folders || []).slice();
+    var mode = state.settings.backup_folder_mode || (inc.length > 0 ? "only_selected" : "all_except_excluded");
+    bkFolderDraft.mode = mode;
+    bkFolderDraft.include = inc;
+    bkFolderDraft.exclude = exc;
+    bkFolderDraft.dirty = false;
+    el("bk-folder-mode").value = mode;
+    el("bk-folder-dirty-note").classList.add("hidden");
+  }
+
+  function markFolderDraftDirty() {
+    bkFolderDraft.dirty = true;
+    el("bk-folder-dirty-note").classList.remove("hidden");
+  }
+
+  function toggleDiscoveredFolder(f, wantChecked) {
+    var exactPath = f.folder_path;
+    var exactNorm = normFolderSlash(exactPath);
+    var bLc = String(f.name || "").toLowerCase();
+    var dLc = exactNorm;
+    if (wantChecked) {
+      bkFolderDraft.exclude = bkFolderDraft.exclude.filter(function (r) {
+        return !jsFolderRuleMatches(bLc, dLc, r);
+      });
+      if (bkFolderDraft.mode === "only_selected" && !isFolderIncludedInDraft(f)) {
+        bkFolderDraft.include.push(exactPath);
+      }
+    } else {
+      if (bkFolderDraft.mode === "only_selected") {
+        bkFolderDraft.include = bkFolderDraft.include.filter(function (r) {
+          return normFolderSlash(r) !== exactNorm;
+        });
+        if (isFolderIncludedInDraft(f)) {
+          bkFolderDraft.exclude.push(exactPath);
+        }
+      } else {
+        if (isFolderIncludedInDraft(f)) {
+          bkFolderDraft.exclude.push(exactPath);
+        }
+      }
+    }
+    markFolderDraftDirty();
+    renderBackupFolderPicker();
+  }
+
+  function renderCustomRuleChips() {
+    var box = el("bk-custom-rules-chips");
+    if (!box) return;
+    box.innerHTML = "";
+    var discNorms = {};
+    bkFolderDraft.discovered.forEach(function (f) {
+      discNorms[normFolderSlash(f.folder_path)] = true;
+    });
+    function appendChips(list, kind) {
+      list.forEach(function (rule, idx) {
+        if (discNorms[normFolderSlash(rule)]) return;
+        var chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "chip " + (kind === "include" ? "rule-include" : "rule-exclude");
+        var label = (kind === "include" ? "Include: " : "Exclude: ") + rule + " ×";
+        chip.textContent = label;
+        chip.onclick = function () {
+          if (kind === "include") {
+            bkFolderDraft.include.splice(idx, 1);
+          } else {
+            bkFolderDraft.exclude.splice(idx, 1);
+          }
+          markFolderDraftDirty();
+          renderBackupFolderPicker();
+        };
+        box.appendChild(chip);
+      });
+    }
+    appendChips(bkFolderDraft.include, "include");
+    appendChips(bkFolderDraft.exclude, "exclude");
+  }
+
+  function renderBackupFolderPicker() {
+    var listEl = el("bk-folder-list");
+    var sumEl = el("bk-folder-summary");
+    if (!listEl || !sumEl) return;
+    var q = (el("bk-folder-search") ? el("bk-folder-search").value : "").trim().toLowerCase();
+    var allFolders = bkFolderDraft.discovered || [];
+    var incCount = 0;
+    var excCount = 0;
+    allFolders.forEach(function (f) {
+      if (isFolderIncludedInDraft(f)) incCount++;
+      else excCount++;
+    });
+
+    if (allFolders.length === 0) {
+      sumEl.textContent = bkFolderDraft.mode === "only_selected"
+        ? "Only Selected mode (" + bkFolderDraft.include.length + " custom rule(s))"
+        : "All Folders mode (" + bkFolderDraft.exclude.length + " excluded rule(s))";
+    } else if (bkFolderDraft.mode === "only_selected") {
+      sumEl.textContent = incCount + " of " + allFolders.length + " folders selected for backup";
+    } else {
+      sumEl.textContent = incCount + " of " + allFolders.length + " folders will back up (" + excCount + " excluded)";
+    }
+
+    listEl.innerHTML = "";
+    var visible = allFolders.filter(function (f) {
+      if (!q) return true;
+      return String(f.name || "").toLowerCase().indexOf(q) !== -1 ||
+        String(f.folder_path || "").toLowerCase().indexOf(q) !== -1;
+    });
+
+    if (visible.length === 0) {
+      var emptyMsg = document.createElement("div");
+      emptyMsg.className = "muted small";
+      emptyMsg.style.padding = "10px";
+      emptyMsg.textContent = allFolders.length === 0
+        ? "No device media folders found yet (grant Media permission or add a custom folder below)."
+        : "No folders match your search.";
+      listEl.appendChild(emptyMsg);
+    } else {
+      visible.forEach(function (f) {
+        var isOn = isFolderIncludedInDraft(f);
+        var row = document.createElement("div");
+        row.className = "folder-pick-row";
+
+        var meta = document.createElement("div");
+        meta.className = "folder-pick-meta";
+
+        var nameEl = document.createElement("div");
+        nameEl.className = "folder-pick-name";
+        nameEl.textContent = f.name || "Folder";
+
+        var pathEl = document.createElement("div");
+        pathEl.className = "folder-pick-path";
+        pathEl.textContent = (f.count || 0) + " items • " + fmtBytes(f.total_bytes || 0) + " • " + (f.folder_path || "");
+        pathEl.title = f.folder_path || "";
+
+        meta.appendChild(nameEl);
+        meta.appendChild(pathEl);
+
+        var right = document.createElement("div");
+        right.className = "folder-pick-right";
+
+        var badge = document.createElement("span");
+        badge.className = "badge " + (isOn ? "ok" : "err");
+        badge.textContent = isOn ? "Backup" : "Skip";
+
+        var sw = document.createElement("label");
+        sw.className = "switch";
+        var cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = isOn;
+        cb.onchange = function () {
+          toggleDiscoveredFolder(f, this.checked);
+        };
+        var sl = document.createElement("span");
+        sl.className = "slider";
+        sw.appendChild(cb);
+        sw.appendChild(sl);
+
+        right.appendChild(badge);
+        right.appendChild(sw);
+
+        row.appendChild(meta);
+        row.appendChild(right);
+        listEl.appendChild(row);
+      });
+    }
+    renderCustomRuleChips();
+  }
+
+  function loadBackupFolders() {
+    var listEl = el("bk-folder-list");
+    if (listEl && bkFolderDraft.discovered.length === 0) {
+      el("bk-folder-summary").textContent = "Scanning device folders...";
+    }
+    var extraPaths = [];
+    bkFolderDraft.include.concat(bkFolderDraft.exclude).forEach(function (r) {
+      if (r && (r.indexOf("/") !== -1 || r.indexOf("\\") !== -1)) {
+        extraPaths.push(r);
+      }
+    });
+    var qs = extraPaths.length > 0 ? ("?extra=" + encodeURIComponent(extraPaths.join("|"))) : "";
+    api("/api/backup/folders" + qs).then(function (d) {
+      bkFolderDraft.discovered = d.folders || [];
+      if (!bkFolderDraft.dirty) {
+        if (d.mode) {
+          bkFolderDraft.mode = d.mode;
+          el("bk-folder-mode").value = d.mode;
+        }
+        if (d.backup_folders) bkFolderDraft.include = d.backup_folders.slice();
+        if (d.excluded_folders) bkFolderDraft.exclude = d.excluded_folders.slice();
+      }
+      renderBackupFolderPicker();
+    }).catch(function () {
+      if (el("bk-folder-summary")) {
+        el("bk-folder-summary").textContent = "Could not load folders";
+      }
+    });
+  }
+
+  el("bk-folder-mode").onchange = function () {
+    bkFolderDraft.mode = this.value || "all_except_excluded";
+    if (bkFolderDraft.mode === "only_selected" && bkFolderDraft.include.length === 0 && bkFolderDraft.discovered.length > 0) {
+      showToast("Pick folders below to include, or tap Include All", "");
+    }
+    markFolderDraftDirty();
+    renderBackupFolderPicker();
+  };
+
+  el("bk-folder-search").oninput = function () {
+    renderBackupFolderPicker();
+  };
+
+  el("btn-bk-folders-refresh").onclick = function () {
+    loadBackupFolders();
+    showToast("Refreshing device folders...", "");
+  };
+
+  el("btn-bk-folders-all").onclick = function () {
+    bkFolderDraft.exclude = [];
+    if (bkFolderDraft.mode === "only_selected") {
+      bkFolderDraft.discovered.forEach(function (f) {
+        if (!isFolderIncludedInDraft(f)) {
+          bkFolderDraft.include.push(f.folder_path);
+        }
+      });
+    }
+    markFolderDraftDirty();
+    renderBackupFolderPicker();
+    showToast("All folders set to Backup", "ok");
+  };
+
+  el("btn-bk-folders-none").onclick = function () {
+    bkFolderDraft.mode = "only_selected";
+    el("bk-folder-mode").value = "only_selected";
+    bkFolderDraft.include = [];
+    bkFolderDraft.exclude = [];
+    markFolderDraftDirty();
+    renderBackupFolderPicker();
+    showToast("Cleared! Toggle only the folders you want backed up.", "");
+  };
+
+  el("btn-bk-folders-no-ss").onclick = function () {
+    var matchedAny = false;
+    bkFolderDraft.discovered.forEach(function (f) {
+      var text = (String(f.name || "") + " " + String(f.folder_path || "")).toLowerCase();
+      if (text.indexOf("screenshot") !== -1) {
+        matchedAny = true;
+        toggleDiscoveredFolder(f, false);
+      }
+    });
+    if (!matchedAny) {
+      var exists = bkFolderDraft.exclude.some(function (r) { return r.toLowerCase() === "screenshots"; });
+      if (!exists) bkFolderDraft.exclude.push("Screenshots");
+      markFolderDraftDirty();
+      renderBackupFolderPicker();
+    }
+    showToast("Screenshots excluded (tap Apply Backup Settings to save)", "ok");
+  };
+
+  el("btn-bk-add-custom-folder").onclick = function () {
+    var inp = el("bk-custom-folder-input");
+    var act = el("bk-custom-folder-action").value || "exclude";
+    var raw = (inp.value || "").trim();
+    if (!raw) {
+      showToast("Enter a folder path or folder name", "err");
+      return;
+    }
+    var val = raw;
+    if ((val.indexOf("/") !== -1 || val.indexOf("\\") !== -1) && val.slice(-1) !== "*") {
+      val = val.replace(/[\/\\]+$/, "") + (val.indexOf("\\") !== -1 ? "\\*" : "/*");
+    }
+    if (act === "include") {
+      if (bkFolderDraft.mode !== "only_selected") {
+        bkFolderDraft.exclude = bkFolderDraft.exclude.filter(function (r) {
+          return normFolderSlash(r) !== normFolderSlash(val) && normFolderSlash(r) !== normFolderSlash(raw);
+        });
+      }
+      if (!bkFolderDraft.include.some(function (r) { return normFolderSlash(r) === normFolderSlash(val); })) {
+        bkFolderDraft.include.push(val);
+      }
+    } else {
+      if (!bkFolderDraft.exclude.some(function (r) { return normFolderSlash(r) === normFolderSlash(val); })) {
+        bkFolderDraft.exclude.push(val);
+      }
+    }
+    inp.value = "";
+    markFolderDraftDirty();
+    loadBackupFolders();
+    showToast("Added custom folder rule (tap Apply Backup Settings)", "ok");
+  };
+
   el("btn-bk-whole-phone").onclick = function () {
     el("bk-photos").checked = true;
     el("bk-videos").checked = true;
     el("bk-audio").checked = true;
     el("bk-docs").checked = true;
-    el("bk-folders").value = "";
+    bkFolderDraft.mode = "all_except_excluded";
+    el("bk-folder-mode").value = "all_except_excluded";
+    bkFolderDraft.include = [];
+    bkFolderDraft.exclude = [];
+    markFolderDraftDirty();
+    renderBackupFolderPicker();
     showToast("Whole-Phone Preset selected! Tap Apply Backup Settings.", "ok");
   };
 
@@ -1408,11 +1757,12 @@
     state.settings.upload_network = el("bk-upload-network").value || "wifi_and_mobile";
     state.settings.backup_wifi_only = state.settings.upload_network === "wifi_only";
     state.settings.upload_mode = el("bk-upload-mode").value;
-    state.settings.backup_folders = el("bk-folders").value
-      .split(",")
-      .map(function (s) { return s.trim(); })
-      .filter(Boolean);
+    state.settings.backup_folder_mode = bkFolderDraft.mode || "all_except_excluded";
+    state.settings.backup_folders = bkFolderDraft.include.slice();
+    state.settings.excluded_folders = bkFolderDraft.exclude.slice();
     saveConfigObj(state.settings).then(function () {
+      bkFolderDraft.dirty = false;
+      el("bk-folder-dirty-note").classList.add("hidden");
       showToast("Backup rules saved", "ok");
       refreshBackupStatus(false);
     });

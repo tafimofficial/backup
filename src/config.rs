@@ -46,6 +46,11 @@ pub struct AppConfig {
     pub backup_interval_mins: u64,
     pub silent_background: bool,
     pub backup_folders: Vec<String>,
+    /// "all_except_excluded" | "only_selected"
+    #[serde(default)]
+    pub backup_folder_mode: String,
+    #[serde(default)]
+    pub excluded_folders: Vec<String>,
     /// "original" (Document) | "media" (Photo/Streamable Video)
     pub upload_mode: String,
     pub upload_concurrency: u8,
@@ -107,6 +112,8 @@ impl Default for AppConfig {
             backup_interval_mins: 5,
             silent_background: true,
             backup_folders: Vec::new(),
+            backup_folder_mode: "all_except_excluded".to_string(),
+            excluded_folders: Vec::new(),
             upload_mode: "original".to_string(),
             upload_concurrency: 1,
             auto_split_backup: false,
@@ -248,16 +255,30 @@ impl ConfigStore {
         if config.local_api_key.trim().is_empty() {
             config.local_api_key = AppConfig::default().local_api_key;
         }
-        if config.config_version < 2 {
+        if config.config_version < 3 {
             if config.max_cache_mb <= 256 {
                 config.max_cache_mb = 2048;
             }
-            config.config_version = 2;
+            if config.backup_folder_mode.trim().is_empty() {
+                config.backup_folder_mode = if config.backup_folders.is_empty() {
+                    "all_except_excluded".to_string()
+                } else {
+                    "only_selected".to_string()
+                };
+            }
+            config.config_version = 3;
             if paths.config_path.exists() {
                 if let Ok(bytes) = serde_json::to_vec_pretty(&config) {
                     let _ = atomic_write(&paths.config_path, &bytes);
                 }
             }
+        }
+        if config.backup_folder_mode.trim().is_empty() {
+            config.backup_folder_mode = if config.backup_folders.is_empty() {
+                "all_except_excluded".to_string()
+            } else {
+                "only_selected".to_string()
+            };
         }
         if !paths.config_path.exists() {
             if let Ok(bytes) = serde_json::to_vec_pretty(&config) {

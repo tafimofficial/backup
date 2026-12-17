@@ -25,7 +25,8 @@
   - Full file browser (**Phone** `/sdcard` & `MediaStore` + optional All-Files Access; **Windows** `This PC` drives & libraries), rename, copy, move, delete, share / reveal in Explorer.
   - **Pure-Rust ZIP Support**: Inspect archive contents, extract safely, or ZIP selected files/folders.
   - **Storage Analyzer & Cleaner**: Category size breakdown bar, Large Files (`>20 MB`), Exact Duplicate Files finder, and **Free Up Space (Already Backed Up)** to safely reclaim local storage for verified uploaded items. Works offline without Telegram login.
-- **24/7 Auto-Backup + Dual-Bot Routing (`Backup`)**:
+- **24/7 Auto-Backup + Dual-Bot Routing + Folder Selection (`Backup`)**:
+  - **Folder-Level Backup Control (`Include / Exclude`)**: Switch between **All Folders except Excluded** (auto-backup new folders while skipping toggled-off ones) and **Only Selected Folders**, with live folder item counts & sizes, search, quick **Exclude Screenshots** / **Include All** presets, and custom folder paths (`D:\MyPhotos\*` on Windows) or keyword rules.
   - **MTProto**, **Bot Token + Channel ID (Dual-Bot: Local Bot API Server up to 2 GB + Direct Cloud Bot #2 fallback)**, or **Custom HTTP API**.
   - **Live Remaining Count** (`Uploaded`, `Remaining`, `Total Data`, `Failed`), Whole-Phone Preset (Photos, Videos, Audio, Documents/APKs), Auto-Split option, Network filter (`Wi-Fi + Mobile Data`, `Wi-Fi Only`, `Mobile Data Only`), silent 5-minute Android `JobScheduler` + `BootReceiver` (zero notifications).
   - **Per-Device Local Record**: Uploaded history (`backup_state.json`) stays locally on each phone/PC across new app builds so already uploaded files never re-upload, plus one-tap **Export** (`Download/TeleVault/TeleVault_Backup_Record.json`) and **Restore**.
@@ -42,6 +43,7 @@
 | **Telegram Login** | Launch Screen | Enter **Phone Number** (e.g. `+8801XXXXXXXXX`) → OTP → 2FA (if enabled). Expand **Optional: Custom API ID / Hash** once if not baked into build (`my.telegram.org`). |
 | **1-Tap Backup Channel** | **Channels** Tab | Tap **`Use Backup`** on any channel/group/Saved Messages (changes to **`Target ✓`**). |
 | **Dual-Bot (2 Bots in Private Channel)** | **Backup** or **Settings** | Select **`Bot Token + Channel ID`**, enter Private Channel ID (`-100...`), **Bot #1 Token** (Local Server up to `2 GB`), tap **Auto-Detect** for Docker/LAN Server URL, and add **Bot #2 Token** (Cloud direct `<=49 MB`). Set Routing to **`Auto`**. |
+| **Folder Include / Exclude** | **Backup → Backup Rules** | Choose **All Folders except Excluded** or **Only Selected Folders**, toggle individual folders (`Camera`, `Screenshots`, `WhatsApp Images`, etc.), or add custom PC/Phone folder paths, then tap **Apply Backup Settings**. |
 | **Local Upload History Backup** | **Settings → Storage** | Tap **Export** to save `TeleVault_Backup_Record.json` in Downloads; tap **Restore** on a fresh install/device to avoid re-uploading. |
 | **Cross-Device Browser Portal** | **Settings → LocalSend & LAN** | Toggle **Cross-Device Web Portal** ON → open the shown `http://<ip>:8787/?key=...` URL on any PC/tablet on the same Wi-Fi. |
 
@@ -55,7 +57,7 @@
   - **`Use Backup` (`Target ✓`)**: চাপলেই চ্যানেলটি অটো-ব্যাকআপের টার্গেট হিসেবে সেট হয়ে যাবে।
   - **`+ Drive`**: চাপলে ওই চ্যানেল/গ্রুপটি **Cloud Drive**-এ ফোল্ডার হিসেবে লিংক হবে।
   - **`Media`**: চ্যানেলের সব ছবি, ভিডিও, অডিও ও ডকুমেন্ট হিসেবে পাঠানো মিডিয়া (`DOC IMG` / `DOC VID`) টাইমলাইন/গ্রিড/লিস্ট আকারে দেখাবে।
-- **Windows Desktop Native App + Drag & Drop (`TeleVault-Setup-v1.1.0.exe`)**:
+- **Windows Desktop Native App + Drag & Drop (`TeleVault-Setup-v1.2.0.exe`)**:
   - সম্পূর্ণ Rust-এ তৈরি উইন্ডোজ ডেস্কটপ অ্যাপ ও **নেটিভ ইনস্টলার** (বিল্ট-ইন **`Uninstall.exe`** সহ; পোর্টেবল নয়)।
   - উইন্ডোজ অ্যাপের যেকোনো জায়গায় **একসাথে একাধিক ফাইল, পুরো ফোল্ডার বা নেস্টেড সাব-ফোল্ডার** ড্র্যাগ করে ছেড়ে দিলে অরিজিনাল ফোল্ডার স্ট্রাকচার সহ সরাসরি ক্লাউডে আপলোড হয়ে যাবে।
 - **Cloud Folders ও Private Encrypted Vault (`Drive`)**:
@@ -67,7 +69,8 @@
   - **Timeline (মাস অনুযায়ী)** / **Grid** / **List** ভিউ, সার্চ, সর্ট, **Audio Player**, **HEIC প্রিভিউ**, ডানে/বামে সুইপ, **★ Starred**, এবং সম্পূর্ণ অফলাইনে ফোনের ফটো থেকে **👤 People (Face Grouping)**।
 - **Phone/PC File Manager, ZIP & Storage Cleaner (`Drive → Phone Files / Cleaner`)**:
   - অফলাইনেও ফাইল ব্রাউজ, রিনেম, কপি, ডিলিট, **ZIP দেখা/এক্সট্র্যাক্ট/তৈরি**, **Duplicate Finder**, **Large Files**, এবং আগে ব্যাকআপ হওয়া ছবি/ভিডিও নিরাপদে ডিলিট করে ফোনের জায়গা খালি করা (**Free Up Space**)।
-- **২৪/৭ সাইলেন্ট ব্যাকআপ, বাকি কাউন্টার ও ২ GB ক্যাশ**:
+- **২৪/৭ সাইলেন্ট ব্যাকআপ, ফোল্ডার সিলেকশন, বাকি কাউন্টার ও ২ GB ক্যাশ**:
+  - **ফোল্ডার Include / Exclude সিলেকশন**: কোন কোন ফোল্ডার ব্যাকআপ হবে আর কোনগুলো হবে না তা সরাসরি টগল সুইচ দিয়ে বেছে নিন (**All Folders except Excluded** বা **Only Selected Folders** মোড, সার্চ, **Exclude Screenshots** কুইক বাটন, এবং পিসি/ফোনের কাস্টম ফোল্ডার পাথ যোগ করার সুবিধা)।
   - কোনো নোটিফিকেশন ছাড়াই প্রতি ৫ মিনিটে চেক করে, কতটি ফাইল আপলোড হয়েছে (`Uploaded`) ও **কতটি আপলোড বাকি আছে (`Remaining`)** তা লাইভ দেখায়।
   - আপলোড রেকর্ড প্রতিটি ফোনে লোকাল থাকে (নতুন ভার্সন ইনস্টল করলেও পুরোনো ফাইল আর ডুপ্লিকেট আপলোড হবে না), সাথে আছে **Export / Restore** বাটন ও **2 GB (`2048 MB`)** ডিফল্ট ক্যাশ।
   - **৩টি থিম**: `Dark Midnight`, `Clean Light`, এবং `Silver Glass`।
@@ -75,8 +78,9 @@
 ### কোথায় কী দেবেন (Setup Reference)
 1. **লগইন (MTProto)**: প্রথম স্ক্রিনে দেশ কোডসহ ফোন নম্বর (`+8801...`) → OTP → 2FA দিন। যদি আগে API না দেওয়া থাকে, নিচে `Optional: Custom API ID / Hash` খুলে `my.telegram.org` থেকে পাওয়া `API ID` ও `API Hash` একবার দিন (অথবা নিচের **Bot Token Skip Login** বা **Offline File Manager** ব্যবহার করুন)।
 2. **Dual-Bot ব্যাকআপ (Local Server + Cloud Bot #2)**: আপনার প্রাইভেট চ্যানেলে ২টি বট অ্যাডমিন করুন → **Backup / Settings**-এ **Bot Token + Channel ID** বেছে **Private Channel ID (`-100...`)**, **Bot #1 Token** (লোকাল Docker সার্ভার, **Auto-Detect** চাপলে নিজেই খুঁজবে), এবং **Bot #2 Token** (লোকাল সার্ভার বন্ধ থাকলে অটো আপলোড করবে) দিয়ে **`Auto`** মোড সেভ করুন।
-3. **Wi-Fi / Mobile Data**: **Settings → 24/7 Background Auto-Upload** বা **Backup Rules** থেকে `Wi-Fi + Mobile Data` / `Wi-Fi Only` / `Mobile Data Only` এবং **Whole-Phone Preset** চালু করতে পারবেন।
-4. **Windows ইনস্টল ও আনইনস্টল**: [Releases](https://github.com/tafimofficial/backup/releases) থেকে **`TeleVault-Setup-v1.1.0.exe`** ডাউনলোড করে ইনস্টল করুন। পরে আনইনস্টল করতে **Windows Settings → Installed apps** বা **Start Menu → Uninstall TeleVault** ব্যবহার করুন।
+3. **ফোল্ডার বাছাই (Backup Folders)**: **Backup → Backup Rules → Backup Folders Selection** থেকে মোড বেছে নিন, যেসব ফোল্ডার ব্যাকআপ করতে চান সেগুলো **Backup (ON)** এবং বাদ দিতে চাইলে **Skip (OFF)** করে **Apply Backup Settings** চাপুন।
+4. **Wi-Fi / Mobile Data**: **Settings → 24/7 Background Auto-Upload** বা **Backup Rules** থেকে `Wi-Fi + Mobile Data` / `Wi-Fi Only` / `Mobile Data Only` এবং **Whole-Phone Preset** চালু করতে পারবেন।
+5. **Windows ইনস্টল ও আনইনস্টল**: [Releases](https://github.com/tafimofficial/backup/releases) থেকে **`TeleVault-Setup-v1.2.0.exe`** ডাউনলোড করে ইনস্টল করুন (Android-এর জন্য **`TeleVault-v1.2.0.apk`**)। পরে আনইনস্টল করতে **Windows Settings → Installed apps** বা **Start Menu → Uninstall TeleVault** ব্যবহার করুন।
 
 ---
 

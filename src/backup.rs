@@ -5,10 +5,24 @@ use crate::localsend::{
 };
 use crate::telegram::TelegramManager;
 use serde::Serialize;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Mutex, Notify, RwLock};
+
+#[derive(Clone, Debug, Serialize)]
+pub struct DeviceFolderStat {
+    pub name: String,
+    pub folder_path: String,
+    pub sample_path: String,
+    pub count: usize,
+    pub total_bytes: u64,
+    pub photos: usize,
+    pub videos: usize,
+    pub other: usize,
+    pub included: bool,
+}
 
 #[derive(Clone, Debug, Serialize)]
 pub struct BackupStatusSnapshot {
@@ -122,14 +136,10 @@ impl BackupEngine {
             if now.saturating_sub(cached_ts) < 10 && cached_ts > 0 {
                 cached_cnt
             } else {
-                let inc_p = cfg.backup_photos;
-                let inc_v = cfg.backup_videos;
-                let inc_a = cfg.backup_audio;
-                let inc_d = cfg.backup_docs;
                 let cfg_clone = cfg.clone();
                 let st_clone = st.clone();
                 let computed = tokio::task::spawn_blocking(move || {
-                    android_bridge::scan_device_media_extended(inc_p, inc_v, inc_a, inc_d)
+                    scan_media_for_config(&cfg_clone)
                         .map(|list| filter_pending_items(&cfg_clone, &st_clone, list).len())
                         .unwrap_or(cached_cnt)
                 })
@@ -247,18 +257,8 @@ impl BackupEngine {
             live.last_error = None;
         }
 
-        let include_photos = cfg.backup_photos;
-        let include_videos = cfg.backup_videos;
-        let include_audio = cfg.backup_audio;
-        let include_docs = cfg.backup_docs;
-        let scanned = tokio::task::spawn_blocking(move || {
-            android_bridge::scan_device_media_extended(
-                include_photos,
-                include_videos,
-                include_audio,
-                include_docs,
-            )
-        })
+        let cfg_scan = cfg.clone();
+        let scanned = tokio::task::spawn_blocking(move || scan_media_for_config(&cfg_scan))
         .await;
 
         let items = match scanned {
@@ -491,34 +491,201 @@ fn check_network_blocked(cfg: &crate::config::AppConfig, net_type: &str) -> Opti
     }
 }
 
+fn normalize_slash_lower(s: &str) -> String {
+    s.trim()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_ascii_lowercase()
+}
+
+fn parent_dir_raw(path: &str) -> String {
+    let trimmed = path.trim();
+    match trimmed.rfind(|c| c == '/' || c == '\\') {
+        Some(idx) if idx > 0 => trimmed[..idx].to_string(),
+        _ => trimmed.to_string(),
+    }
+}
+
+fn parent_dir_lower(path: &str) -> String {
+    let norm = normalize_slash_lower(path);
+    match norm.rfind('/') {
+        Some(idx) if idx > 0 => norm[..idx].to_string(),
+        _ => norm,
+    }
+}
+
+fn folder_rule_matches(bucket_lc: &str, dir_lc: &str, raw_rule: &str) -> bool {
+    let mut rule = normalize_slash_lower(raw_rule);
+    if rule.is_empty() {
+        return false;
+    }
+    let wildcard_sub = if let Some(stripped) = rule.strip_suffix("/*") {
+        rule = stripped.trim_end_matches('/').to_string();
+        true
+    } else {
+        false
+    };
+    if rule.is_empty() {
+        return false;
+    }
+    if rule.contains('/') {
+        let exact_or_suffix = dir_lc == rule || dir_lc.ends_with(&format!("/{rule}"));
+        if wildcard_sub {
+            exact_or_suffix || dir_lc.starts_with(&format!("{rule}/"))
+        } else {
+            exact_or_suffix
+        }
+    } else {
+        bucket_lc == rule
+            || bucket_lc.contains(&rule)
+            || dir_lc.split('/').any(|seg| seg == rule || seg.contains(&rule))
+    }
+}
+
+pub fn is_item_folder_included(
+    cfg: &crate::config::AppConfig,
+    bucket: &str,
+    path: &str,
+) -> bool {
+    let b_lower = bucket.to_ascii_lowercase();
+    let d_lower = parent_dir_lower(path);
+    if b_lower.contains("televault")
+        || d_lower == "televault"
+        || d_lower.contains("/televault")
+    {
+        return false;
+    }
+    if cfg
+        .excluded_folders
+        .iter()
+        .any(|r| folder_rule_matches(&b_lower, &d_lower, r))
+    {
+        return false;
+    }
+    let mode = if cfg.backup_folder_mode.trim().is_empty() {
+        if cfg.backup_folders.is_empty() {
+            "all_except_excluded"
+        } else {
+            "only_selected"
+        }
+    } else {
+        cfg.backup_folder_mode.trim()
+    };
+    if mode == "only_selected" {
+        if cfg.backup_folders.iter().all(|s| s.trim().is_empty()) {
+            return false;
+        }
+        return cfg
+            .backup_folders
+            .iter()
+            .any(|r| folder_rule_matches(&b_lower, &d_lower, r));
+    }
+    true
+}
+
+pub fn scan_media_for_config(
+    cfg: &crate::config::AppConfig,
+) -> Result<Vec<android_bridge::DeviceMediaItem>, String> {
+    let mut items = android_bridge::scan_device_media_extended(
+        cfg.backup_photos,
+        cfg.backup_videos,
+        cfg.backup_audio,
+        cfg.backup_docs,
+    )?;
+    #[cfg(not(target_os = "android"))]
+    {
+        let mut extra_dirs: Vec<String> = Vec::new();
+        for raw in cfg.backup_folders.iter().chain(cfg.excluded_folders.iter()) {
+            let trimmed = raw
+                .trim()
+                .trim_end_matches("/*")
+                .trim_end_matches("\\*")
+                .trim();
+            if !trimmed.is_empty() && Path::new(trimmed).is_absolute() {
+                extra_dirs.push(trimmed.to_string());
+            }
+        }
+        if !extra_dirs.is_empty() {
+            android_bridge::scan_win_extra_dirs(
+                &extra_dirs,
+                cfg.backup_photos,
+                cfg.backup_videos,
+                cfg.backup_audio,
+                cfg.backup_docs,
+                &mut items,
+            );
+        }
+    }
+    Ok(items)
+}
+
+pub fn list_device_folder_stats(
+    cfg: &crate::config::AppConfig,
+) -> Result<Vec<DeviceFolderStat>, String> {
+    let items = scan_media_for_config(cfg)?;
+    let mut map: HashMap<String, DeviceFolderStat> = HashMap::new();
+    for item in items {
+        let b_lower = item.bucket.to_ascii_lowercase();
+        let d_lower = parent_dir_lower(&item.path);
+        if b_lower.contains("televault")
+            || d_lower == "televault"
+            || d_lower.contains("/televault")
+        {
+            continue;
+        }
+        let dir_display = parent_dir_raw(&item.path);
+        let fallback_name = Path::new(&dir_display)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Folder")
+            .to_string();
+        let bucket_name = if item.bucket.trim().is_empty() {
+            fallback_name
+        } else {
+            item.bucket.clone()
+        };
+        let included = is_item_folder_included(cfg, &bucket_name, &item.path);
+        let entry = map.entry(d_lower).or_insert_with(|| DeviceFolderStat {
+            name: bucket_name,
+            folder_path: dir_display,
+            sample_path: item.path.clone(),
+            count: 0,
+            total_bytes: 0,
+            photos: 0,
+            videos: 0,
+            other: 0,
+            included,
+        });
+        entry.count += 1;
+        entry.total_bytes = entry.total_bytes.saturating_add(item.size);
+        match item.kind.as_str() {
+            "photo" => entry.photos += 1,
+            "video" => entry.videos += 1,
+            _ => entry.other += 1,
+        }
+    }
+    let mut out: Vec<DeviceFolderStat> = map.into_values().collect();
+    out.sort_by(|a, b| {
+        b.count
+            .cmp(&a.count)
+            .then(b.total_bytes.cmp(&a.total_bytes))
+            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+    });
+    Ok(out)
+}
+
 fn filter_pending_items(
     cfg: &crate::config::AppConfig,
     st: &crate::config::BackupState,
     items: Vec<android_bridge::DeviceMediaItem>,
 ) -> Vec<android_bridge::DeviceMediaItem> {
-    let folder_filters: Vec<String> = cfg
-        .backup_folders
-        .iter()
-        .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty())
-        .collect();
-
     items
         .into_iter()
         .filter(|item| {
-            let b_lower = item.bucket.to_ascii_lowercase();
-            let p_lower = item.path.to_ascii_lowercase();
-            if b_lower.contains("televault") || p_lower.contains("/televault/") {
-                return false;
-            }
             if item.size == 0 || (!cfg.auto_split_backup && item.size > 1_950_000_000) {
                 return false;
             }
-            if !folder_filters.is_empty()
-                && !folder_filters
-                    .iter()
-                    .any(|f| b_lower.contains(f) || p_lower.contains(f))
-            {
+            if !is_item_folder_included(cfg, &item.bucket, &item.path) {
                 return false;
             }
             let key = dedup_key(&item.name, item.size, item.date_modified);
@@ -648,4 +815,34 @@ async fn upload_split_item(
         tokio::time::sleep(Duration::from_millis(1200)).await;
     }
     Ok(format!("Split backup uploaded ({total_parts} parts)"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::AppConfig;
+
+    #[test]
+    fn folder_include_exclude_rules() {
+        let mut cfg = AppConfig::default();
+        assert_eq!(cfg.backup_folder_mode, "all_except_excluded");
+
+        assert!(is_item_folder_included(&cfg, "Camera", "/storage/emulated/0/DCIM/Camera/a.jpg"));
+        assert!(!is_item_folder_included(&cfg, "TeleVault", "/storage/emulated/0/Pictures/TeleVault/a.jpg"));
+        assert!(!is_item_folder_included(&cfg, "TeleVault", "C:\\Users\\T\\Pictures\\TeleVault\\a.jpg"));
+
+        cfg.excluded_folders = vec!["/storage/emulated/0/Pictures/Screenshots".to_string(), "WhatsApp".to_string()];
+        assert!(is_item_folder_included(&cfg, "Camera", "/storage/emulated/0/DCIM/Camera/a.jpg"));
+        assert!(!is_item_folder_included(&cfg, "Screenshots", "/storage/emulated/0/Pictures/Screenshots/s.png"));
+        assert!(is_item_folder_included(&cfg, "Pictures", "/storage/emulated/0/Pictures/p.jpg"));
+        assert!(!is_item_folder_included(&cfg, "WhatsApp Images", "/storage/emulated/0/Android/media/WhatsApp Images/w.jpg"));
+
+        cfg.backup_folder_mode = "only_selected".to_string();
+        cfg.backup_folders = vec!["/storage/emulated/0/DCIM/Camera".to_string(), "D:\\Wedding\\*".to_string()];
+        cfg.excluded_folders = vec!["D:\\Wedding\\Outtakes".to_string()];
+        assert!(is_item_folder_included(&cfg, "Camera", "/storage/emulated/0/DCIM/Camera/a.jpg"));
+        assert!(!is_item_folder_included(&cfg, "Download", "/storage/emulated/0/Download/b.jpg"));
+        assert!(is_item_folder_included(&cfg, "Ceremony", "D:\\Wedding\\Ceremony\\01.jpg"));
+        assert!(!is_item_folder_included(&cfg, "Outtakes", "D:\\Wedding\\Outtakes\\bad.jpg"));
+    }
 }
