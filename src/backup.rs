@@ -1,4 +1,4 @@
-use crate::android_bridge;
+use crate::platform as android_bridge;
 use crate::config::{now_secs, BackupRecord, ConfigStore};
 use crate::localsend::{
     is_local_bot_server_reachable, upload_to_custom_api, upload_via_bot_api,
@@ -124,10 +124,12 @@ impl BackupEngine {
             } else {
                 let inc_p = cfg.backup_photos;
                 let inc_v = cfg.backup_videos;
+                let inc_a = cfg.backup_audio;
+                let inc_d = cfg.backup_docs;
                 let cfg_clone = cfg.clone();
                 let st_clone = st.clone();
                 let computed = tokio::task::spawn_blocking(move || {
-                    android_bridge::scan_device_media(inc_p, inc_v)
+                    android_bridge::scan_device_media_extended(inc_p, inc_v, inc_a, inc_d)
                         .map(|list| filter_pending_items(&cfg_clone, &st_clone, list).len())
                         .unwrap_or(cached_cnt)
                 })
@@ -247,8 +249,15 @@ impl BackupEngine {
 
         let include_photos = cfg.backup_photos;
         let include_videos = cfg.backup_videos;
+        let include_audio = cfg.backup_audio;
+        let include_docs = cfg.backup_docs;
         let scanned = tokio::task::spawn_blocking(move || {
-            android_bridge::scan_device_media(include_photos, include_videos)
+            android_bridge::scan_device_media_extended(
+                include_photos,
+                include_videos,
+                include_audio,
+                include_docs,
+            )
         })
         .await;
 
@@ -347,42 +356,29 @@ impl BackupEngine {
 
             let upload_started = tokio::time::Instant::now();
             let path = Path::new(&item.path);
-            let res = match latest_cfg.upload_provider.as_str() {
-                "bot_api" => {
-                    upload_via_bot_api(
-                        &latest_cfg,
-                        latest_cfg.backup_chat_id,
-                        path,
-                        &item.name,
-                        &item.mime,
-                        &item.kind,
-                        local_online_once,
-                    )
-                    .await
-                }
-                "custom_api" => {
-                    upload_to_custom_api(&latest_cfg, path, &item.name, &item.mime).await
-                }
-                _ => {
-                    let chat_id = match latest_cfg.backup_chat_id {
-                        Some(id) => id,
-                        None => break,
-                    };
-                    self.tg
-                        .upload_file_to_channel(
-                            chat_id,
-                            path,
-                            &item.name,
-                            &item.mime,
-                            &item.kind,
-                            item.width,
-                            item.height,
-                            item.duration_ms,
-                            &latest_cfg.upload_mode,
-                        )
-                        .await
-                        .map(|msg_id| format!("Backed up (msg #{msg_id})"))
-                }
+            let split_limit_bytes = latest_cfg.split_threshold_mb.max(10) * 1024 * 1024;
+            let res = if latest_cfg.auto_split_backup && item.size > split_limit_bytes {
+                upload_split_item(
+                    &self.tg,
+                    &latest_cfg,
+                    &self.config.paths.file_cache_dir,
+                    path,
+                    &item.name,
+                    &item.mime,
+                    item.size,
+                    split_limit_bytes,
+                    local_online_once,
+                )
+                .await
+            } else {
+                upload_single_item(
+                    &self.tg,
+                    &latest_cfg,
+                    path,
+                    &item,
+                    local_online_once,
+                )
+                .await
             };
 
             let key = dedup_key(&item.name, item.size, item.date_modified);
@@ -515,7 +511,7 @@ fn filter_pending_items(
             if b_lower.contains("televault") || p_lower.contains("/televault/") {
                 return false;
             }
-            if item.size == 0 || item.size > 1_950_000_000 {
+            if item.size == 0 || (!cfg.auto_split_backup && item.size > 1_950_000_000) {
                 return false;
             }
             if !folder_filters.is_empty()
@@ -542,6 +538,114 @@ fn is_transient_error(err: &str) -> bool {
         || lower.contains("unreachable")
 }
 
-fn dedup_key(name: &str, size: u64, mtime: i64) -> String {
+pub fn dedup_key(name: &str, size: u64, mtime: i64) -> String {
     format!("{size}:{name}:{mtime}")
+}
+
+async fn upload_single_item(
+    tg: &TelegramManager,
+    cfg: &crate::config::AppConfig,
+    path: &Path,
+    item: &android_bridge::DeviceMediaItem,
+    local_online_once: Option<bool>,
+) -> Result<String, String> {
+    match cfg.upload_provider.as_str() {
+        "bot_api" => {
+            upload_via_bot_api(
+                cfg,
+                cfg.backup_chat_id,
+                path,
+                &item.name,
+                &item.mime,
+                &item.kind,
+                local_online_once,
+            )
+            .await
+        }
+        "custom_api" => upload_to_custom_api(cfg, path, &item.name, &item.mime).await,
+        _ => {
+            let chat_id = cfg
+                .backup_chat_id
+                .ok_or_else(|| "No backup channel selected".to_string())?;
+            tg.upload_file_to_channel(
+                chat_id,
+                path,
+                &item.name,
+                &item.mime,
+                &item.kind,
+                item.width,
+                item.height,
+                item.duration_ms,
+                &cfg.upload_mode,
+            )
+            .await
+            .map(|msg_id| format!("Backed up (msg #{msg_id})"))
+        }
+    }
+}
+
+async fn upload_split_item(
+    tg: &TelegramManager,
+    cfg: &crate::config::AppConfig,
+    cache_dir: &Path,
+    src_path: &Path,
+    name: &str,
+    _mime: &str,
+    total_size: u64,
+    split_bytes: u64,
+    local_online_once: Option<bool>,
+) -> Result<String, String> {
+    let total_parts = ((total_size + split_bytes - 1) / split_bytes) as usize;
+    let mut offset = 0u64;
+    for idx in 0..total_parts {
+        let chunk_len = (total_size - offset).min(split_bytes);
+        let part_name = format!("{name}.part{:03}", idx + 1);
+        let part_path = cache_dir.join(format!("bksplit_{}_{}", now_secs(), part_name));
+        let src = src_path.to_path_buf();
+        let dst = part_path.clone();
+        tokio::task::spawn_blocking(move || -> Result<(), String> {
+            use std::io::{Read, Seek, Write};
+            let mut in_f = std::fs::File::open(&src).map_err(|e| format!("{e}"))?;
+            in_f.seek(std::io::SeekFrom::Start(offset))
+                .map_err(|e| format!("{e}"))?;
+            let mut out_f = std::fs::File::create(&dst).map_err(|e| format!("{e}"))?;
+            let mut rem = chunk_len;
+            let mut buf = vec![0u8; 256 * 1024];
+            while rem > 0 {
+                let want = (rem as usize).min(buf.len());
+                let n = in_f.read(&mut buf[..want]).map_err(|e| format!("{e}"))?;
+                if n == 0 {
+                    break;
+                }
+                out_f.write_all(&buf[..n]).map_err(|e| format!("{e}"))?;
+                rem -= n as u64;
+            }
+            out_f.flush().map_err(|e| format!("{e}"))?;
+            Ok(())
+        })
+        .await
+        .map_err(|e| format!("{e}"))??;
+
+        let part_item = android_bridge::DeviceMediaItem {
+            id: 0,
+            path: part_path.to_string_lossy().to_string(),
+            name: part_name.clone(),
+            mime: "application/octet-stream".to_string(),
+            size: chunk_len,
+            date_modified: 0,
+            kind: "file".to_string(),
+            bucket: String::new(),
+            width: 0,
+            height: 0,
+            duration_ms: 0,
+        };
+        let mut split_cfg = cfg.clone();
+        split_cfg.upload_mode = "original".to_string();
+        let up_res = upload_single_item(tg, &split_cfg, &part_path, &part_item, local_online_once).await;
+        let _ = tokio::fs::remove_file(&part_path).await;
+        up_res?;
+        offset += chunk_len;
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+    }
+    Ok(format!("Split backup uploaded ({total_parts} parts)"))
 }

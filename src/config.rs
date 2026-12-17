@@ -38,6 +38,8 @@ pub struct AppConfig {
     pub backup_chat_title: String,
     pub backup_photos: bool,
     pub backup_videos: bool,
+    pub backup_audio: bool,
+    pub backup_docs: bool,
     pub backup_wifi_only: bool,
     /// "wifi_and_mobile" | "wifi_only" | "mobile_only"
     pub upload_network: String,
@@ -47,6 +49,8 @@ pub struct AppConfig {
     /// "original" (Document) | "media" (Photo/Streamable Video)
     pub upload_mode: String,
     pub upload_concurrency: u8,
+    pub auto_split_backup: bool,
+    pub split_threshold_mb: u64,
 
     // Upload provider credentials ("mtproto" | "bot_api" | "custom_api")
     pub upload_provider: String,
@@ -69,6 +73,11 @@ pub struct AppConfig {
     pub local_api_enabled: bool,
     pub local_api_port: u16,
     pub local_api_key: String,
+    pub web_access_enabled: bool,
+
+    // UI Theme ("dark" | "light" | "silver_glass") & Private Vault verifier
+    pub theme: String,
+    pub vault_verifier_hex: String,
 
     // Cache settings (~2 GB default)
     pub max_cache_mb: u64,
@@ -91,6 +100,8 @@ impl Default for AppConfig {
             backup_chat_title: String::new(),
             backup_photos: true,
             backup_videos: true,
+            backup_audio: false,
+            backup_docs: false,
             backup_wifi_only: false,
             upload_network: "wifi_and_mobile".to_string(),
             backup_interval_mins: 5,
@@ -98,6 +109,8 @@ impl Default for AppConfig {
             backup_folders: Vec::new(),
             upload_mode: "original".to_string(),
             upload_concurrency: 1,
+            auto_split_backup: false,
+            split_threshold_mb: 1900,
             upload_provider: "mtproto".to_string(),
             bot_token: String::new(),
             bot_api_url: String::new(),
@@ -114,6 +127,9 @@ impl Default for AppConfig {
             local_api_enabled: false,
             local_api_port: 8787,
             local_api_key: token,
+            web_access_enabled: false,
+            theme: "dark".to_string(),
+            vault_verifier_hex: String::new(),
             max_cache_mb: 2048,
         }
     }
@@ -167,6 +183,9 @@ pub struct AppPaths {
     pub session_path: PathBuf,
     pub me_path: PathBuf,
     pub backup_state_path: PathBuf,
+    pub drive_path: PathBuf,
+    pub stars_path: PathBuf,
+    pub faces_path: PathBuf,
 }
 
 impl AppPaths {
@@ -181,6 +200,9 @@ impl AppPaths {
             session_path: data_dir.join("session.json"),
             me_path: data_dir.join("me.json"),
             backup_state_path: data_dir.join("backup_state.json"),
+            drive_path: data_dir.join("cloud_drive.json"),
+            stars_path: data_dir.join("stars.json"),
+            faces_path: data_dir.join("faces.json"),
             data_dir,
             cache_dir,
             thumb_dir,
@@ -205,6 +227,20 @@ impl ConfigStore {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+
+        if config.api_id <= 0 || config.api_hash.trim().is_empty() {
+            if let (Some(id_str), Some(hash)) = (
+                option_env!("TELEVAULT_API_ID"),
+                option_env!("TELEVAULT_API_HASH"),
+            ) {
+                if let Ok(parsed_id) = id_str.trim().parse::<i32>() {
+                    if parsed_id > 0 && !hash.trim().is_empty() {
+                        config.api_id = parsed_id;
+                        config.api_hash = hash.trim().to_string();
+                    }
+                }
+            }
+        }
 
         if config.localsend_alias == "TeleVault Android" && !device_model.is_empty() {
             config.localsend_alias = format!("TeleVault ({device_model})");

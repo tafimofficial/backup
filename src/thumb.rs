@@ -1,4 +1,4 @@
-use crate::android_bridge;
+use crate::platform as android_bridge;
 use crate::config::ConfigStore;
 use crate::telegram::{classify_message_media, TelegramManager};
 use grammers_client::media::{Downloadable, Media, PhotoSize};

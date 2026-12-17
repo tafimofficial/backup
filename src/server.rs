@@ -1,6 +1,7 @@
-use crate::android_bridge;
+use crate::platform as android_bridge;
 use crate::backup::BackupEngine;
 use crate::config::{AppConfig, ConfigStore};
+use crate::drive::{self, DriveEngine, StarEntry};
 use crate::localsend::{
     discover_bot_api_servers, discover_devices, probe_localsend_device, send_file_localsend,
     test_bot_api_config, LanApiServer,
@@ -8,7 +9,7 @@ use crate::localsend::{
 use crate::telegram::{classify_message_media, mime_from_filename, TelegramManager};
 use crate::thumb::ThumbEngine;
 use axum::body::Body;
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
@@ -16,8 +17,11 @@ use axum::{Json, Router};
 use bytes::Bytes;
 use grammers_client::media::Media;
 use serde::Deserialize;
+use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
+use tokio::io::AsyncWriteExt;
 use tokio_util::io::ReaderStream;
 
 const INDEX_HTML: &str = include_str!("../ui/index.html");
@@ -30,6 +34,7 @@ pub struct AppState {
     pub tg: Arc<TelegramManager>,
     pub thumb: Arc<ThumbEngine>,
     pub backup: Arc<BackupEngine>,
+    pub drive: Arc<DriveEngine>,
     pub lan: Arc<LanApiServer>,
     pub auth_token: String,
     pub port: u16,
@@ -81,6 +86,38 @@ pub async fn start_local_server(state: AppState) -> Result<u16, String> {
         .route("/api/bot/test", post(api_bot_test))
         .route("/api/cache/clear", post(api_cache_clear))
         .route("/api/logs", get(api_logs))
+        // Cloud Drive, Folders, Split & Private AES-256 Vault
+        .route("/api/drive/folder", get(api_drive_folder).post(api_drive_create_folder))
+        .route("/api/drive/folder/link", post(api_drive_link_folder))
+        .route("/api/drive/folder/update", post(api_drive_update_folder))
+        .route("/api/drive/folder/delete", post(api_drive_delete_folder))
+        .route("/api/drive/sync", post(api_drive_sync))
+        .route("/api/drive/upload", post(api_drive_upload))
+        .route("/api/drive/upload_local", post(api_drive_upload_local))
+        .route("/api/drive/drop_paths", post(api_drive_drop_paths))
+        .route("/api/drive/file/{file_id}/stream", get(api_drive_file_stream))
+        .route("/api/drive/file/{file_id}/save", post(api_drive_file_save))
+        .route("/api/drive/file/move", post(api_drive_file_move))
+        .route("/api/drive/file/delete", post(api_drive_file_delete))
+        .route("/api/vault/status", get(api_vault_status))
+        .route("/api/vault/unlock", post(api_vault_unlock))
+        .route("/api/vault/lock", post(api_vault_lock))
+        // Stars, Local File Manager, ZIP, Storage Cleaner & On-Device Faces
+        .route("/api/stars", get(api_stars_list))
+        .route("/api/stars/toggle", post(api_stars_toggle))
+        .route("/api/files/list", get(api_files_list))
+        .route("/api/files/action", post(api_files_action))
+        .route("/api/files/all_access", post(api_files_all_access))
+        .route("/api/files/preview", get(api_files_preview))
+        .route("/api/files/zip/list", get(api_zip_list))
+        .route("/api/files/zip/extract", post(api_zip_extract))
+        .route("/api/files/zip/create", post(api_zip_create))
+        .route("/api/cleaner/analyze", get(api_cleaner_analyze))
+        .route("/api/cleaner/delete_paths", post(api_cleaner_delete))
+        .route("/api/faces", get(api_faces_get))
+        .route("/api/faces/scan", post(api_faces_scan))
+        .route("/api/faces/rename", post(api_faces_rename))
+        .layer(DefaultBodyLimit::max(2 * 1024 * 1024 * 1024))
         .with_state(full_state);
 
     tokio::spawn(async move {
@@ -435,6 +472,21 @@ async fn api_media_stream(
             if total > 0 && total <= 50 * 1024 * 1024 && mime.starts_with("image/") {
                 if client.download_media(&doc, &cache_path).await.is_ok() {
                     st.thumb.enforce_cache_budget();
+                    if !q.download.unwrap_or(false) && (mime == "image/heic" || mime == "image/heif") {
+                        let p = cache_path.to_string_lossy().to_string();
+                        if let Ok(Ok(jpg)) = tokio::task::spawn_blocking(move || {
+                            android_bridge::decode_local_image_jpeg(&p, 1800)
+                        })
+                        .await
+                        {
+                            return Response::builder()
+                                .status(StatusCode::OK)
+                                .header(header::CONTENT_TYPE, "image/jpeg")
+                                .header(header::CONTENT_LENGTH, jpg.len())
+                                .body(Body::from(jpg))
+                                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+                        }
+                    }
                     if let Ok(meta) = tokio::fs::metadata(&cache_path).await {
                         return serve_file_with_range(
                             &cache_path,
@@ -1004,4 +1056,849 @@ async fn api_logs(
         return unauth_json();
     }
     Json(serde_json::json!({ "ok": true, "logs": st.config.get_logs() })).into_response()
+}
+
+// ============================================================
+// Telefy Cloud Drive, Private AES-256 Vault, Files, ZIP, Cleaner & Faces
+// ============================================================
+
+#[derive(Deserialize)]
+struct DriveFolderQuery {
+    token: Option<String>,
+    folder_id: Option<String>,
+    vault: Option<u8>,
+    q: Option<String>,
+}
+
+async fn api_drive_folder(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<DriveFolderQuery>,
+) -> Response {
+    if !check_auth(&st, &headers, q.token.as_deref()) {
+        return unauth_json();
+    }
+    let vault_mode = q.vault.unwrap_or(0) == 1;
+    let vs = st.drive.vault_status().await;
+    if vault_mode && !vs.get("unlocked").and_then(|v| v.as_bool()).unwrap_or(false) {
+        return Json(serde_json::json!({
+            "ok": true,
+            "vault": vs,
+            "drive": { "folder": null, "breadcrumbs": [], "subfolders": [], "files": [], "all_folders": [] }
+        }))
+        .into_response();
+    }
+    let data = st.drive.list_folder(
+        q.folder_id.as_deref().unwrap_or("root"),
+        vault_mode,
+        q.q.as_deref().unwrap_or(""),
+    );
+    Json(serde_json::json!({ "ok": true, "vault": vs, "drive": data })).into_response()
+}
+
+#[derive(Deserialize)]
+struct CreateFolderBody {
+    name: String,
+    parent_id: Option<String>,
+    color: Option<String>,
+    create_tg_group: Option<bool>,
+}
+
+async fn api_drive_create_folder(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<CreateFolderBody>,
+) -> Response {
+    if !check_auth(&st, &headers, q.token.as_deref()) {
+        return unauth_json();
+    }
+    match st
+        .drive
+        .create_folder(
+            &body.name,
+            body.parent_id,
+            body.color.as_deref().unwrap_or("#3b82f6"),
+            body.create_tg_group.unwrap_or(false),
+        )
+        .await
+    {
+        Ok(folder) => Json(serde_json::json!({ "ok": true, "folder": folder })).into_response(),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct LinkFolderBody {
+    peer_id: i64,
+    name: String,
+    color: Option<String>,
+}
+
+async fn api_drive_link_folder(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<LinkFolderBody>,
+) -> Response {
+    if !check_auth(&st, &headers, q.token.as_deref()) {
+        return unauth_json();
+    }
+    match st
+        .drive
+        .link_chat_folder(body.peer_id, &body.name, body.color.as_deref().unwrap_or("#8b5cf6"))
+    {
+        Ok(folder) => Json(serde_json::json!({ "ok": true, "folder": folder })).into_response(),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct UpdateFolderBody {
+    id: String,
+    name: Option<String>,
+    color: Option<String>,
+}
+
+async fn api_drive_update_folder(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<UpdateFolderBody>,
+) -> Response {
+    if !check_auth(&st, &headers, q.token.as_deref()) {
+        return unauth_json();
+    }
+    match st.drive.update_folder(&body.id, body.name, body.color) {
+        Ok(folder) => Json(serde_json::json!({ "ok": true, "folder": folder })).into_response(),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct IdBody {
+    id: String,
+}
+
+async fn api_drive_delete_folder(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<IdBody>,
+) -> Response {
+    if !check_auth(&st, &headers, q.token.as_deref()) {
+        return unauth_json();
+    }
+    match st.drive.delete_folder(&body.id) {
+        Ok(_) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn api_drive_sync(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if !check_auth(&st, &headers, q.token.as_deref()) {
+        return unauth_json();
+    }
+    match st.drive.sync_drive_index_to_saved().await {
+        Ok(msg_id) => Json(serde_json::json!({ "ok": true, "msg_id": msg_id })).into_response(),
+        Err(e) => err_json(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct DriveUploadQuery {
+    token: Option<String>,
+    folder_id: Option<String>,
+    vault: Option<u8>,
+    split_mb: Option<u64>,
+    rel_path: Option<String>,
+}
+
+async fn api_drive_upload(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<DriveUploadQuery>,
+    mut multipart: Multipart,
+) -> Response {
+    if !check_auth(&st, &headers, q.token.as_deref()) {
+        return unauth_json();
+    }
+    let mut base_folder = q.folder_id.unwrap_or_else(|| "root".to_string());
+    let encrypt = q.vault.unwrap_or(0) == 1;
+    if !encrypt {
+        if let Some(ref rel) = q.rel_path {
+            let parts: Vec<&str> = rel
+                .split(['/', '\\'])
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty() && *s != ".")
+                .collect();
+            if parts.len() > 1 {
+                for dir_part in &parts[..parts.len() - 1] {
+                    if let Ok(fld) = st.drive.ensure_subfolder(dir_part, &base_folder).await {
+                        base_folder = fld.id;
+                    }
+                }
+            }
+        }
+    }
+    let mut items = Vec::new();
+    while let Ok(Some(mut field)) = multipart.next_field().await {
+        let raw_name = field
+            .file_name()
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| format!("upload_{}.bin", crate::config::now_secs()));
+        let mut target_fld = base_folder.clone();
+        let name = if raw_name.contains('/') || raw_name.contains('\\') {
+            let segs: Vec<&str> = raw_name
+                .split(['/', '\\'])
+                .filter(|s| !s.is_empty())
+                .collect();
+            if !encrypt && segs.len() > 1 {
+                for dir_seg in &segs[..segs.len() - 1] {
+                    if let Ok(fld) = st.drive.ensure_subfolder(dir_seg, &target_fld).await {
+                        target_fld = fld.id;
+                    }
+                }
+            }
+            segs.last().copied().unwrap_or("upload.bin").to_string()
+        } else {
+            raw_name
+        };
+        let mime = field
+            .content_type()
+            .unwrap_or_else(|| mime_from_filename(&name))
+            .to_string();
+        let safe = name.replace(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '.' | '-' | '_'), "_");
+        let tmp = st
+            .config
+            .paths
+            .file_cache_dir
+            .join(format!("up_{}_{}", crate::config::now_secs(), safe));
+        let Ok(mut out) = tokio::fs::File::create(&tmp).await else {
+            return err_json(StatusCode::INTERNAL_SERVER_ERROR, "Temp file create error");
+        };
+        while let Ok(Some(chunk)) = field.chunk().await {
+            if out.write_all(&chunk).await.is_err() {
+                let _ = tokio::fs::remove_file(&tmp).await;
+                return err_json(StatusCode::INTERNAL_SERVER_ERROR, "Disk write error");
+            }
+        }
+        let _ = out.flush().await;
+        drop(out);
+
+        let res = st
+            .drive
+            .upload_to_drive(&tmp, &name, &mime, &target_fld, encrypt, q.split_mb)
+            .await;
+        let _ = tokio::fs::remove_file(&tmp).await;
+        match res {
+            Ok(it) => items.push(it),
+            Err(e) => return err_json(StatusCode::BAD_GATEWAY, e),
+        }
+    }
+    Json(serde_json::json!({ "ok": true, "items": items })).into_response()
+}
+
+#[derive(Deserialize)]
+struct DropPathsBody {
+    paths: Vec<String>,
+    folder_id: Option<String>,
+    vault: Option<bool>,
+}
+
+async fn api_drive_drop_paths(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<DropPathsBody>,
+) -> Response {
+    if !check_auth(&st, &headers, q.token.as_deref()) {
+        return unauth_json();
+    }
+    let paths: Vec<PathBuf> = body.paths.into_iter().map(PathBuf::from).collect();
+    match st
+        .drive
+        .upload_dropped_paths(
+            paths,
+            body.folder_id.as_deref().unwrap_or("root"),
+            body.vault.unwrap_or(false),
+        )
+        .await
+    {
+        Ok((files, folders)) => Json(serde_json::json!({
+            "ok": true,
+            "uploaded_files": files,
+            "created_folders": folders,
+        }))
+        .into_response(),
+        Err(e) => err_json(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct UploadLocalBody {
+    path: String,
+    folder_id: Option<String>,
+    vault: Option<bool>,
+    split_mb: Option<u64>,
+}
+
+async fn api_drive_upload_local(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<UploadLocalBody>,
+) -> Response {
+    if !check_auth(&st, &headers, q.token.as_deref()) {
+        return unauth_json();
+    }
+    let src = PathBuf::from(&body.path);
+    let name = src
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "file.bin".to_string());
+    let mime = mime_from_filename(&name).to_string();
+    match st
+        .drive
+        .upload_to_drive(
+            &src,
+            &name,
+            &mime,
+            body.folder_id.as_deref().unwrap_or("root"),
+            body.vault.unwrap_or(false),
+            body.split_mb,
+        )
+        .await
+    {
+        Ok(item) => Json(serde_json::json!({ "ok": true, "item": item })).into_response(),
+        Err(e) => err_json(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+async fn api_drive_file_stream(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(file_id): Path<String>,
+    Query(q): Query<StreamQuery>,
+) -> Response {
+    if !check_auth(&st, &headers, q.token.as_deref()) {
+        return unauth_json();
+    }
+    match st.drive.materialize_drive_file(&file_id).await {
+        Ok((path, item)) => {
+            let len = tokio::fs::metadata(&path).await.map(|m| m.len()).unwrap_or(item.size);
+            let disp = if q.download.unwrap_or(false) {
+                format!("attachment; filename=\"{}\"", item.name.replace('"', "_"))
+            } else {
+                format!("inline; filename=\"{}\"", item.name.replace('"', "_"))
+            };
+            st.thumb.enforce_cache_budget();
+            serve_file_with_range(&path, len, &item.mime, &disp, &headers).await
+        }
+        Err(e) => (StatusCode::BAD_GATEWAY, e).into_response(),
+    }
+}
+
+async fn api_drive_file_save(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(file_id): Path<String>,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if !check_auth(&st, &headers, q.token.as_deref()) {
+        return unauth_json();
+    }
+    match st.drive.materialize_drive_file(&file_id).await {
+        Ok((path, item)) => {
+            let p = path.to_string_lossy().to_string();
+            let kind = if item.mime.starts_with("image/") {
+                "image"
+            } else if item.mime.starts_with("video/") {
+                "video"
+            } else {
+                "file"
+            }
+            .to_string();
+            let name = item.name;
+            let mime = item.mime;
+            let res = tokio::task::spawn_blocking(move || {
+                android_bridge::save_file_to_gallery(&p, &name, &mime, &kind)
+            })
+            .await;
+            match res {
+                Ok(Ok(saved)) => Json(serde_json::json!({ "ok": true, "saved": saved })).into_response(),
+                Ok(Err(e)) => err_json(StatusCode::INTERNAL_SERVER_ERROR, e),
+                Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e}")),
+            }
+        }
+        Err(e) => err_json(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct MoveDriveFileBody {
+    file_id: String,
+    folder_id: String,
+}
+
+async fn api_drive_file_move(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<MoveDriveFileBody>,
+) -> Response {
+    if !check_auth(&st, &headers, q.token.as_deref()) {
+        return unauth_json();
+    }
+    match st.drive.move_file(&body.file_id, &body.folder_id) {
+        Ok(_) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct FileIdBody {
+    file_id: String,
+}
+
+async fn api_drive_file_delete(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<FileIdBody>,
+) -> Response {
+    if !check_auth(&st, &headers, q.token.as_deref()) {
+        return unauth_json();
+    }
+    match st.drive.delete_drive_file(&body.file_id) {
+        Ok(_) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn api_vault_status(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if !check_auth(&st, &headers, q.token.as_deref()) {
+        return unauth_json();
+    }
+    Json(serde_json::json!({ "ok": true, "vault": st.drive.vault_status().await })).into_response()
+}
+
+#[derive(Deserialize)]
+struct VaultUnlockBody {
+    password: String,
+}
+
+async fn api_vault_unlock(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<VaultUnlockBody>,
+) -> Response {
+    if !check_auth(&st, &headers, q.token.as_deref()) {
+        return unauth_json();
+    }
+    match st.drive.unlock_vault(&body.password).await {
+        Ok(_) => Json(serde_json::json!({ "ok": true, "vault": st.drive.vault_status().await })).into_response(),
+        Err(e) => err_json(StatusCode::UNAUTHORIZED, e),
+    }
+}
+
+async fn api_vault_lock(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if !check_auth(&st, &headers, q.token.as_deref()) {
+        return unauth_json();
+    }
+    st.drive.lock_vault().await;
+    Json(serde_json::json!({ "ok": true, "vault": st.drive.vault_status().await })).into_response()
+}
+
+async fn api_stars_list(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if !check_auth(&st, &headers, q.token.as_deref()) {
+        return unauth_json();
+    }
+    Json(serde_json::json!({
+        "ok": true,
+        "stars": st.drive.list_stars(),
+        "keys": st.drive.starred_keys(),
+    }))
+    .into_response()
+}
+
+async fn api_stars_toggle(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(entry): Json<StarEntry>,
+) -> Response {
+    if !check_auth(&st, &headers, q.token.as_deref()) {
+        return unauth_json();
+    }
+    match st.drive.toggle_star(entry) {
+        Ok(starred) => Json(serde_json::json!({ "ok": true, "starred": starred })).into_response(),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct FilesListQuery {
+    token: Option<String>,
+    path: Option<String>,
+    q: Option<String>,
+}
+
+async fn api_files_list(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<FilesListQuery>,
+) -> Response {
+    if !check_auth(&st, &headers, q.token.as_deref()) {
+        return unauth_json();
+    }
+    let dir = q.path.unwrap_or_default();
+    let query = q.q.unwrap_or_default();
+    let res = tokio::task::spawn_blocking(move || android_bridge::list_local_files(&dir, &query))
+        .await;
+    match res {
+        Ok(Ok(val)) => Json(val).into_response(),
+        Ok(Err(e)) => err_json(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e}")),
+    }
+}
+
+#[derive(Deserialize)]
+struct FileActionBody {
+    action: String,
+    path: String,
+    target: Option<String>,
+}
+
+async fn api_files_action(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<FileActionBody>,
+) -> Response {
+    if !check_auth(&st, &headers, q.token.as_deref()) {
+        return unauth_json();
+    }
+    let a = body.action.clone();
+    let p = body.path.clone();
+    let t = body.target.unwrap_or_default();
+    let res = tokio::task::spawn_blocking(move || android_bridge::local_file_action(&a, &p, &t)).await;
+    match res {
+        Ok(Ok(msg)) => {
+            if body.action == "delete" {
+                st.backup.invalidate_pending_cache().await;
+            }
+            Json(serde_json::json!({ "ok": true, "result": msg })).into_response()
+        }
+        Ok(Err(e)) => err_json(StatusCode::BAD_REQUEST, e),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e}")),
+    }
+}
+
+async fn api_files_all_access(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if !check_auth(&st, &headers, q.token.as_deref()) {
+        return unauth_json();
+    }
+    tokio::task::spawn_blocking(android_bridge::request_all_files_access)
+        .await
+        .ok();
+    Json(serde_json::json!({ "ok": true })).into_response()
+}
+
+#[derive(Deserialize)]
+struct PathQuery {
+    token: Option<String>,
+    path: String,
+}
+
+async fn api_files_preview(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<PathQuery>,
+) -> Response {
+    if !check_auth(&st, &headers, q.token.as_deref()) {
+        return unauth_json();
+    }
+    let p = q.path.clone();
+    match tokio::task::spawn_blocking(move || android_bridge::decode_local_image_jpeg(&p, 640)).await {
+        Ok(Ok(bytes)) => Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "image/jpeg")
+            .body(Body::from(bytes))
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()),
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn api_zip_list(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<PathQuery>,
+) -> Response {
+    if !check_auth(&st, &headers, q.token.as_deref()) {
+        return unauth_json();
+    }
+    let p = PathBuf::from(&q.path);
+    match tokio::task::spawn_blocking(move || drive::list_zip_entries(&p)).await {
+        Ok(Ok(entries)) => Json(serde_json::json!({ "ok": true, "entries": entries })).into_response(),
+        Ok(Err(e)) => err_json(StatusCode::BAD_REQUEST, e),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e}")),
+    }
+}
+
+#[derive(Deserialize)]
+struct ZipExtractBody {
+    zip_path: String,
+    dest_dir: String,
+}
+
+async fn api_zip_extract(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<ZipExtractBody>,
+) -> Response {
+    if !check_auth(&st, &headers, q.token.as_deref()) {
+        return unauth_json();
+    }
+    let zp = PathBuf::from(&body.zip_path);
+    let dd = PathBuf::from(&body.dest_dir);
+    match tokio::task::spawn_blocking(move || drive::extract_zip(&zp, &dd)).await {
+        Ok(Ok(count)) => Json(serde_json::json!({ "ok": true, "extracted": count })).into_response(),
+        Ok(Err(e)) => err_json(StatusCode::BAD_REQUEST, e),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e}")),
+    }
+}
+
+#[derive(Deserialize)]
+struct ZipCreateBody {
+    paths: Vec<String>,
+    out_zip: String,
+}
+
+async fn api_zip_create(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<ZipCreateBody>,
+) -> Response {
+    if !check_auth(&st, &headers, q.token.as_deref()) {
+        return unauth_json();
+    }
+    let srcs: Vec<PathBuf> = body.paths.into_iter().map(PathBuf::from).collect();
+    let out = PathBuf::from(&body.out_zip);
+    match tokio::task::spawn_blocking(move || drive::create_zip(&srcs, &out)).await {
+        Ok(Ok(added)) => Json(serde_json::json!({ "ok": true, "added": added })).into_response(),
+        Ok(Err(e)) => err_json(StatusCode::BAD_REQUEST, e),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e}")),
+    }
+}
+
+async fn api_cleaner_analyze(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if !check_auth(&st, &headers, q.token.as_deref()) {
+        return unauth_json();
+    }
+    let uploaded_keys = st.config.backup_state.read().unwrap().uploaded_keys.clone();
+    let (cache_bytes, cache_count) = st.thumb.cache_stats();
+
+    let res = tokio::task::spawn_blocking(move || {
+        let mut val = android_bridge::analyze_storage()?;
+        let mut backed_up = Vec::new();
+        let mut backed_up_bytes = 0u64;
+        let mut by_size: HashMap<u64, Vec<serde_json::Value>> = HashMap::new();
+
+        if let Some(cands) = val.get("candidates").and_then(|v| v.as_array()) {
+            for c in cands {
+                let name = c.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                let size = c.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+                let mtime = c.get("date_modified").and_then(|v| v.as_i64()).unwrap_or(0);
+                let path = c.get("path").and_then(|v| v.as_str()).unwrap_or("");
+                let key = crate::backup::dedup_key(name, size, mtime);
+                if uploaded_keys.contains(&key) && backed_up.len() < 200 {
+                    backed_up_bytes += size;
+                    backed_up.push(c.clone());
+                }
+                if size > 8192 && !path.is_empty() {
+                    by_size.entry(size).or_default().push(c.clone());
+                }
+            }
+        }
+
+        let mut duplicates = Vec::new();
+        let mut dup_reclaim_bytes = 0u64;
+        for (size, group) in by_size {
+            if group.len() < 2 {
+                continue;
+            }
+            let mut by_hash: HashMap<String, Vec<serde_json::Value>> = HashMap::new();
+            for item in group {
+                let p = item.get("path").and_then(|v| v.as_str()).unwrap_or("");
+                if let Ok(h) = drive::partial_file_hash(std::path::Path::new(p)) {
+                    by_hash.entry(h).or_default().push(item);
+                }
+            }
+            for (_h, dgrp) in by_hash {
+                if dgrp.len() >= 2 {
+                    dup_reclaim_bytes += size * ((dgrp.len() - 1) as u64);
+                    duplicates.push(serde_json::json!({
+                        "size": size,
+                        "files": dgrp,
+                    }));
+                    if duplicates.len() >= 30 {
+                        break;
+                    }
+                }
+            }
+            if duplicates.len() >= 30 {
+                break;
+            }
+        }
+
+        if let Some(obj) = val.as_object_mut() {
+            obj.remove("candidates");
+            obj.insert("backed_up_files".to_string(), serde_json::json!(backed_up));
+            obj.insert("backed_up_bytes".to_string(), serde_json::json!(backed_up_bytes));
+            obj.insert("duplicate_groups".to_string(), serde_json::json!(duplicates));
+            obj.insert("duplicate_bytes".to_string(), serde_json::json!(dup_reclaim_bytes));
+            obj.insert("cache_bytes".to_string(), serde_json::json!(cache_bytes));
+            obj.insert("cache_count".to_string(), serde_json::json!(cache_count));
+        }
+        Ok::<serde_json::Value, String>(val)
+    })
+    .await;
+
+    match res {
+        Ok(Ok(val)) => Json(val).into_response(),
+        Ok(Err(e)) => err_json(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e}")),
+    }
+}
+
+#[derive(Deserialize)]
+struct DeletePathsBody {
+    paths: Vec<String>,
+}
+
+async fn api_cleaner_delete(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<DeletePathsBody>,
+) -> Response {
+    if !check_auth(&st, &headers, q.token.as_deref()) {
+        return unauth_json();
+    }
+    let paths = body.paths;
+    let res = tokio::task::spawn_blocking(move || {
+        let mut deleted = 0usize;
+        let mut failed = 0usize;
+        for p in paths {
+            if android_bridge::local_file_action("delete", &p, "").is_ok() {
+                deleted += 1;
+            } else {
+                failed += 1;
+            }
+        }
+        (deleted, failed)
+    })
+    .await;
+    st.backup.invalidate_pending_cache().await;
+    match res {
+        Ok((deleted, failed)) => Json(serde_json::json!({ "ok": true, "deleted": deleted, "failed": failed })).into_response(),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e}")),
+    }
+}
+
+async fn api_faces_get(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if !check_auth(&st, &headers, q.token.as_deref()) {
+        return unauth_json();
+    }
+    Json(serde_json::json!({ "ok": true, "groups": st.drive.get_face_groups() })).into_response()
+}
+
+#[derive(Deserialize)]
+struct ScanFacesBody {
+    reset: Option<bool>,
+}
+
+async fn api_faces_scan(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    body: Option<Json<ScanFacesBody>>,
+) -> Response {
+    if !check_auth(&st, &headers, q.token.as_deref()) {
+        return unauth_json();
+    }
+    let reset = body.and_then(|b| b.reset).unwrap_or(false);
+    let already_json = if reset {
+        "[]".to_string()
+    } else {
+        serde_json::to_string(&st.drive.scanned_face_paths()).unwrap_or_else(|_| "[]".to_string())
+    };
+    let detected_res = tokio::task::spawn_blocking(move || {
+        android_bridge::scan_local_faces(&already_json, 120)
+    })
+    .await;
+    let raw = match detected_res {
+        Ok(Ok(s)) => s,
+        Ok(Err(e)) => return err_json(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => return err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e}")),
+    };
+    let detections: Vec<drive::DetectedFaceInput> = serde_json::from_str(&raw).unwrap_or_default();
+    let count = detections.len();
+    match st.drive.merge_detected_faces(detections, reset) {
+        Ok(groups) => Json(serde_json::json!({ "ok": true, "new_faces": count, "groups": groups })).into_response(),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct RenameFaceBody {
+    id: String,
+    name: String,
+}
+
+async fn api_faces_rename(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<RenameFaceBody>,
+) -> Response {
+    if !check_auth(&st, &headers, q.token.as_deref()) {
+        return unauth_json();
+    }
+    match st.drive.rename_face_group(&body.id, &body.name) {
+        Ok(_) => Json(serde_json::json!({ "ok": true, "groups": st.drive.get_face_groups() })).into_response(),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
 }

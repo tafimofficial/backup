@@ -1,10 +1,11 @@
-use crate::android_bridge;
+use crate::platform as android_bridge;
 use crate::config::{AppConfig, ConfigStore};
+use crate::drive::DriveEngine;
 use crate::telegram::TelegramManager;
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, Multipart, Query, State};
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::IntoResponse;
+use axum::extract::{DefaultBodyLimit, Multipart, Path as AxumPath, Query, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{Html, IntoResponse};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use bytes::Bytes;
@@ -735,20 +736,23 @@ pub async fn upload_to_custom_api(
 struct LanState {
     config: Arc<ConfigStore>,
     tg: Arc<TelegramManager>,
+    drive: Arc<DriveEngine>,
     sessions: Arc<Mutex<HashMap<String, HashMap<String, (String, FileMeta)>>>>,
 }
 
 pub struct LanApiServer {
     config: Arc<ConfigStore>,
     tg: Arc<TelegramManager>,
+    drive: Arc<DriveEngine>,
     running: Mutex<Option<(u16, JoinHandle<()>)>>,
 }
 
 impl LanApiServer {
-    pub fn new(config: Arc<ConfigStore>, tg: Arc<TelegramManager>) -> Arc<Self> {
+    pub fn new(config: Arc<ConfigStore>, tg: Arc<TelegramManager>, drive: Arc<DriveEngine>) -> Arc<Self> {
         Arc::new(Self {
             config,
             tg,
+            drive,
             running: Mutex::new(None),
         })
     }
@@ -757,7 +761,7 @@ impl LanApiServer {
         let cfg = self.config.get_config();
         let mut guard = self.running.lock().await;
 
-        if !cfg.local_api_enabled {
+        if !cfg.local_api_enabled && !cfg.web_access_enabled {
             if let Some((port, handle)) = guard.take() {
                 handle.abort();
                 self.config
@@ -784,10 +788,15 @@ impl LanApiServer {
         let state = LanState {
             config: Arc::clone(&self.config),
             tg: Arc::clone(&self.tg),
+            drive: Arc::clone(&self.drive),
             sessions: Arc::new(Mutex::new(HashMap::new())),
         };
 
         let app = Router::new()
+            .route("/", get(lan_web_portal))
+            .route("/api/web/drive", get(lan_web_drive))
+            .route("/api/web/download/{file_id}", get(lan_web_download))
+            .route("/api/web/upload", post(lan_web_upload))
             .route("/api/v1/health", get(lan_health))
             .route("/api/v1/upload", post(lan_upload))
             .route("/api/localsend/v2/info", get(ls_info))
@@ -1072,3 +1081,175 @@ async fn save_received_file(tmp_path: &PathBuf, name: &str, mime: &str, kind: &s
     .await
     .unwrap_or_default()
 }
+
+#[derive(Deserialize)]
+struct WebDriveQuery {
+    key: Option<String>,
+    folder_id: Option<String>,
+    q: Option<String>,
+}
+
+async fn lan_web_portal(
+    State(st): State<LanState>,
+    headers: HeaderMap,
+    Query(q): Query<WebDriveQuery>,
+) -> impl IntoResponse {
+    let cfg = st.config.get_config();
+    if !cfg.web_access_enabled {
+        return (
+            StatusCode::FORBIDDEN,
+            Html("<h3>Cross-Device Web Access is disabled. Enable it in TeleVault Settings.</h3>".to_string()),
+        )
+            .into_response();
+    }
+    if !check_lan_auth(&headers, q.key.as_deref(), &cfg.local_api_key) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Html("<h3>Unauthorized</h3><p>Open using the full URL with ?key=... from TeleVault Settings.</p>".to_string()),
+        )
+            .into_response();
+    }
+    let key_js = q.key.unwrap_or_default();
+    let html = WEB_PORTAL_HTML.replace("{{WEB_KEY}}", &key_js);
+    Html(html).into_response()
+}
+
+async fn lan_web_drive(
+    State(st): State<LanState>,
+    headers: HeaderMap,
+    Query(q): Query<WebDriveQuery>,
+) -> impl IntoResponse {
+    let cfg = st.config.get_config();
+    if !cfg.web_access_enabled || !check_lan_auth(&headers, q.key.as_deref(), &cfg.local_api_key) {
+        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false }))).into_response();
+    }
+    let data = st.drive.list_folder(
+        q.folder_id.as_deref().unwrap_or("root"),
+        false,
+        q.q.as_deref().unwrap_or(""),
+    );
+    Json(serde_json::json!({ "ok": true, "drive": data })).into_response()
+}
+
+async fn lan_web_download(
+    State(st): State<LanState>,
+    headers: HeaderMap,
+    AxumPath(file_id): AxumPath<String>,
+    Query(q): Query<WebDriveQuery>,
+) -> impl IntoResponse {
+    let cfg = st.config.get_config();
+    if !cfg.web_access_enabled || !check_lan_auth(&headers, q.key.as_deref(), &cfg.local_api_key) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match st.drive.materialize_drive_file(&file_id).await {
+        Ok((path, item)) => match tokio::fs::File::open(&path).await {
+            Ok(f) => {
+                let stream = ReaderStream::new(f);
+                axum::response::Response::builder()
+                    .status(StatusCode::OK)
+                    .header(header::CONTENT_TYPE, item.mime)
+                    .header(
+                        header::CONTENT_DISPOSITION,
+                        format!("attachment; filename=\"{}\"", item.name.replace('"', "_")),
+                    )
+                    .body(Body::from_stream(stream))
+                    .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+            }
+            Err(_) => StatusCode::NOT_FOUND.into_response(),
+        },
+        Err(e) => (StatusCode::BAD_GATEWAY, e).into_response(),
+    }
+}
+
+async fn lan_web_upload(
+    State(st): State<LanState>,
+    headers: HeaderMap,
+    Query(q): Query<WebDriveQuery>,
+    mut multipart: Multipart,
+) -> impl IntoResponse {
+    let cfg = st.config.get_config();
+    if !cfg.web_access_enabled || !check_lan_auth(&headers, q.key.as_deref(), &cfg.local_api_key) {
+        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false }))).into_response();
+    }
+    let folder_id = q.folder_id.unwrap_or_else(|| "root".to_string());
+    let mut uploaded = Vec::new();
+    while let Ok(Some(mut field)) = multipart.next_field().await {
+        let raw_name = field
+            .file_name()
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| format!("web_{}.bin", crate::config::now_secs()));
+        let mut target_fld = folder_id.clone();
+        let name = if raw_name.contains('/') || raw_name.contains('\\') {
+            let segs: Vec<&str> = raw_name.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
+            if segs.len() > 1 {
+                for d in &segs[..segs.len() - 1] {
+                    if let Ok(fld) = st.drive.ensure_subfolder(d, &target_fld).await {
+                        target_fld = fld.id;
+                    }
+                }
+            }
+            segs.last().copied().unwrap_or("upload.bin").to_string()
+        } else {
+            raw_name
+        };
+        let mime = field
+            .content_type()
+            .unwrap_or("application/octet-stream")
+            .to_string();
+        let tmp = st.config.paths.file_cache_dir.join(format!("webup_{name}"));
+        if let Ok(mut out) = tokio::fs::File::create(&tmp).await {
+            while let Ok(Some(chunk)) = field.chunk().await {
+                let _ = out.write_all(&chunk).await;
+            }
+            let _ = out.flush().await;
+            drop(out);
+            if let Ok(item) = st
+                .drive
+                .upload_to_drive(&tmp, &name, &mime, &target_fld, false, None)
+                .await
+            {
+                uploaded.push(item);
+            }
+            let _ = tokio::fs::remove_file(&tmp).await;
+        }
+    }
+    Json(serde_json::json!({ "ok": true, "uploaded": uploaded })).into_response()
+}
+
+const WEB_PORTAL_HTML: &str = r####"<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TeleVault Web Portal</title>
+<style>
+body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#0a0e17;color:#eef3ff;padding:18px;max-width:860px;margin:auto}
+.top{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px}
+.card{background:#121929;border:1px solid #24304a;border-radius:14px;padding:16px;margin-bottom:14px}
+.drop{border:2px dashed #3b82f6;border-radius:12px;padding:24px;text-align:center;cursor:pointer;margin-bottom:14px}
+.row{display:flex;justify-content:space-between;align-items:center;padding:10px 6px;border-bottom:1px solid #1d273c;gap:10px}
+.btn{background:#3b82f6;color:#fff;border:0;border-radius:10px;padding:8px 14px;font-weight:600;cursor:pointer;text-decoration:none}
+.btn.ghost{background:#1d273c}
+.muted{color:#8fa1c2;font-size:13px}
+</style></head><body>
+<div class="top"><h2>TeleVault Cross-Device Web</h2><span id="status" class="muted">Connected via Wi-Fi</span></div>
+<div class="drop" id="drop"><b>Drop files here or click to upload to current folder</b><input id="fi" type="file" multiple style="display:none"></div>
+<div class="card"><div id="crumbs" style="margin-bottom:10px"></div><div id="list">Loading...</div></div>
+<script>
+var KEY="{{WEB_KEY}}",CUR="root";
+function load(fid){CUR=fid||"root";fetch("/api/web/drive?key="+encodeURIComponent(KEY)+"&folder_id="+encodeURIComponent(CUR)).then(r=>r.json()).then(d=>{
+if(!d.ok){document.getElementById("list").textContent="Error";return;}
+var dr=d.drive;
+document.getElementById("crumbs").innerHTML=(dr.breadcrumbs||[]).map(c=>'<button class="btn ghost" style="margin-right:6px" onclick="load(\''+c.id+'\')">'+c.name+'</button>').join("");
+var html=(dr.subfolders||[]).map(f=>'<div class="row"><div>📁 <b>'+f.name+'</b></div><button class="btn ghost" onclick="load(\''+f.id+'\')">Open</button></div>').join("");
+html+=(dr.files||[]).map(f=>'<div class="row"><div>📄 <b>'+f.name+'</b> <span class="muted">('+(f.size/1048576).toFixed(2)+' MB'+(f.is_split?' • Split':'')+')</span></div><a class="btn" href="/api/web/download/'+f.id+'?key='+encodeURIComponent(KEY)+'">Download</a></div>').join("");
+document.getElementById("list").innerHTML=html||'<p class="muted">Empty folder.</p>';
+});}
+var drop=document.getElementById("drop"),fi=document.getElementById("fi");
+drop.onclick=()=>fi.click();
+drop.ondragover=e=>{e.preventDefault();drop.style.background="#16223a";};
+drop.ondragleave=()=>drop.style.background="";
+drop.ondrop=e=>{e.preventDefault();drop.style.background="";sendFiles(e.dataTransfer.files);};
+fi.onchange=()=>sendFiles(fi.files);
+function sendFiles(files){if(!files||!files.length)return;var fd=new FormData();for(var i=0;i<files.length;i++)fd.append("file",files[i]);
+document.getElementById("status").textContent="Uploading...";
+fetch("/api/web/upload?key="+encodeURIComponent(KEY)+"&folder_id="+encodeURIComponent(CUR),{method:"POST",body:fd}).then(r=>r.json()).then(()=>{document.getElementById("status").textContent="Uploaded!";load(CUR);});}
+load("root");
+</script></body></html>"####;

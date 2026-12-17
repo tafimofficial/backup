@@ -27,12 +27,27 @@ pub struct DeviceMediaItem {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DevicePermissionState {
     pub has_media: bool,
     pub has_notifications: bool,
+    pub has_all_files: bool,
     pub sdk_int: i32,
     pub wifi_connected: bool,
     pub local_ip: String,
+}
+
+impl Default for DevicePermissionState {
+    fn default() -> Self {
+        Self {
+            has_media: false,
+            has_notifications: false,
+            has_all_files: false,
+            sdk_int: 0,
+            wifi_connected: false,
+            local_ip: "127.0.0.1".to_string(),
+        }
+    }
 }
 
 fn with_bridge<F, T>(f: F) -> Result<T, String>
@@ -49,19 +64,31 @@ where
     f(&mut env, bridge.as_obj())
 }
 
+#[allow(dead_code)]
 pub fn scan_device_media(include_photos: bool, include_videos: bool) -> Result<Vec<DeviceMediaItem>, String> {
+    scan_device_media_extended(include_photos, include_videos, false, false)
+}
+
+pub fn scan_device_media_extended(
+    include_photos: bool,
+    include_videos: bool,
+    include_audio: bool,
+    include_docs: bool,
+) -> Result<Vec<DeviceMediaItem>, String> {
     let json_str = with_bridge(|env, obj| {
         let res = env
             .call_method(
                 obj,
-                "scanDeviceMedia",
-                "(ZZ)Ljava/lang/String;",
+                "scanDeviceMediaExtended",
+                "(ZZZZ)Ljava/lang/String;",
                 &[
                     JValue::Bool(if include_photos { 1 } else { 0 }),
                     JValue::Bool(if include_videos { 1 } else { 0 }),
+                    JValue::Bool(if include_audio { 1 } else { 0 }),
+                    JValue::Bool(if include_docs { 1 } else { 0 }),
                 ],
             )
-            .map_err(|e| format!("scanDeviceMedia JNI error: {e}"))?;
+            .map_err(|e| format!("scanDeviceMediaExtended JNI error: {e}"))?;
         let jstr = JString::from(
             res.l()
                 .map_err(|e| format!("scanDeviceMedia return cast error: {e}"))?,
@@ -115,13 +142,7 @@ pub fn get_local_ip() -> String {
 }
 
 pub fn get_device_status() -> DevicePermissionState {
-    let fallback = DevicePermissionState {
-        has_media: false,
-        has_notifications: false,
-        sdk_int: 0,
-        wifi_connected: false,
-        local_ip: "127.0.0.1".to_string(),
-    };
+    let fallback = DevicePermissionState::default();
     let json_str = with_bridge(|env, obj| {
         let res = env
             .call_method(obj, "getDeviceStatusJson", "()Ljava/lang/String;", &[])
@@ -142,6 +163,14 @@ pub fn get_device_status() -> DevicePermissionState {
 pub fn request_permissions() {
     let _ = with_bridge(|env, obj| {
         env.call_method(obj, "requestPermissions", "()V", &[])
+            .map_err(|e| format!("{e}"))?;
+        Ok(())
+    });
+}
+
+pub fn request_all_files_access() {
+    let _ = with_bridge(|env, obj| {
+        env.call_method(obj, "requestAllFilesAccess", "()V", &[])
             .map_err(|e| format!("{e}"))?;
         Ok(())
     });
@@ -256,5 +285,112 @@ pub fn save_file_to_gallery(
         } else {
             Ok(out)
         }
+    })
+}
+
+pub fn list_local_files(dir_path: &str, query: &str) -> Result<serde_json::Value, String> {
+    let dir = dir_path.to_string();
+    let q = query.to_string();
+    let raw = with_bridge(|env, obj| {
+        let jdir = env.new_string(&dir).map_err(|e| format!("{e}"))?;
+        let jq = env.new_string(&q).map_err(|e| format!("{e}"))?;
+        let res = env
+            .call_method(
+                obj,
+                "listLocalFiles",
+                "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+                &[JValue::Object(&jdir), JValue::Object(&jq)],
+            )
+            .map_err(|e| format!("listLocalFiles error: {e}"))?;
+        let jstr = JString::from(res.l().map_err(|e| format!("{e}"))?);
+        if jstr.is_null() {
+            return Ok("{}".to_string());
+        }
+        Ok(env.get_string(&jstr).map_err(|e| format!("{e}"))?.into())
+    })?;
+    serde_json::from_str(&raw).map_err(|e| format!("{e}"))
+}
+
+pub fn local_file_action(action: &str, src_path: &str, target: &str) -> Result<String, String> {
+    let a = action.to_string();
+    let s = src_path.to_string();
+    let t = target.to_string();
+    let out = with_bridge(|env, obj| {
+        let ja = env.new_string(&a).map_err(|e| format!("{e}"))?;
+        let js = env.new_string(&s).map_err(|e| format!("{e}"))?;
+        let jt = env.new_string(&t).map_err(|e| format!("{e}"))?;
+        let res = env
+            .call_method(
+                obj,
+                "localFileAction",
+                "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+                &[JValue::Object(&ja), JValue::Object(&js), JValue::Object(&jt)],
+            )
+            .map_err(|e| format!("localFileAction error: {e}"))?;
+        let jstr = JString::from(res.l().map_err(|e| format!("{e}"))?);
+        if jstr.is_null() {
+            return Ok("ERR:Null response".to_string());
+        }
+        Ok(env.get_string(&jstr).map_err(|e| format!("{e}"))?.into())
+    })?;
+    if let Some(err) = out.strip_prefix("ERR:") {
+        Err(err.to_string())
+    } else {
+        Ok(out.strip_prefix("OK:").unwrap_or(&out).to_string())
+    }
+}
+
+pub fn analyze_storage() -> Result<serde_json::Value, String> {
+    let raw = with_bridge(|env, obj| {
+        let res = env
+            .call_method(obj, "analyzeStorage", "()Ljava/lang/String;", &[])
+            .map_err(|e| format!("analyzeStorage error: {e}"))?;
+        let jstr = JString::from(res.l().map_err(|e| format!("{e}"))?);
+        if jstr.is_null() {
+            return Ok("{}".to_string());
+        }
+        Ok(env.get_string(&jstr).map_err(|e| format!("{e}"))?.into())
+    })?;
+    serde_json::from_str(&raw).map_err(|e| format!("{e}"))
+}
+
+pub fn decode_local_image_jpeg(path: &str, max_dim: i32) -> Result<Vec<u8>, String> {
+    let p = path.to_string();
+    with_bridge(|env, obj| {
+        let jp = env.new_string(&p).map_err(|e| format!("{e}"))?;
+        let res = env
+            .call_method(
+                obj,
+                "decodeLocalImageJpeg",
+                "(Ljava/lang/String;I)[B",
+                &[JValue::Object(&jp), JValue::Int(max_dim)],
+            )
+            .map_err(|e| format!("{e}"))?;
+        let arr = res.l().map_err(|e| format!("{e}"))?;
+        if arr.is_null() {
+            return Err("Decode failed".to_string());
+        }
+        let jarr = JByteArray::from(arr);
+        env.convert_byte_array(jarr).map_err(|e| format!("{e}"))
+    })
+}
+
+pub fn scan_local_faces(scanned_json: &str, max_new: i32) -> Result<String, String> {
+    let sj = scanned_json.to_string();
+    with_bridge(|env, obj| {
+        let jsj = env.new_string(&sj).map_err(|e| format!("{e}"))?;
+        let res = env
+            .call_method(
+                obj,
+                "scanLocalFaces",
+                "(Ljava/lang/String;I)Ljava/lang/String;",
+                &[JValue::Object(&jsj), JValue::Int(max_new)],
+            )
+            .map_err(|e| format!("scanLocalFaces error: {e}"))?;
+        let jstr = JString::from(res.l().map_err(|e| format!("{e}"))?);
+        if jstr.is_null() {
+            return Ok("[]".to_string());
+        }
+        Ok(env.get_string(&jstr).map_err(|e| format!("{e}"))?.into())
     })
 }

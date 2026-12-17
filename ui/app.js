@@ -8,6 +8,9 @@
     selectedPeerId: null,
     selectedPeerTitle: "",
     mediaFilter: "media",
+    mediaSearch: "",
+    mediaSort: "newest",
+    mediaView: "timeline",
     mediaItems: [],
     nextOffsetId: 0,
     hasMore: false,
@@ -16,8 +19,38 @@
     auth: null,
     lightboxItem: null,
     lightboxList: [],
-    lightboxIdx: -1
+    lightboxIdx: -1,
+    starKeys: {},
+    faces: [],
+    activeFaceGroup: null,
+    driveSub: "cloud",
+    driveFolderId: "root",
+    driveSearch: "",
+    driveData: null,
+    vaultUnlocked: false,
+    fmPath: "",
+    fmSearch: "",
+    fmSelected: {},
+    fmEntries: [],
+    cleanerData: null
   };
+
+  function applyTheme(t) {
+    document.body.setAttribute("data-theme", t || "dark");
+  }
+
+  function apiUpload(url, formData) {
+    return fetch(url, {
+      method: "POST",
+      headers: { "X-Vault-Token": TOKEN },
+      body: formData
+    }).then(function (res) {
+      return res.json().then(function (data) {
+        if (!res.ok || data.ok === false) throw new Error(data.error || ("HTTP " + res.status));
+        return data;
+      });
+    });
+  }
 
   function el(id) { return document.getElementById(id); }
 
@@ -94,6 +127,7 @@
     return api("/api/settings").then(function (sdata) {
       state.settings = sdata.settings;
       fillSettingsForm(sdata);
+      loadStars();
       return api("/api/auth/status");
     }).then(function (adata) {
       state.auth = adata.auth;
@@ -138,13 +172,13 @@
     if (cfg.api_id && cfg.api_id > 0) {
       el("login-api-id").value = cfg.api_id;
       el("login-api-hash").value = cfg.api_hash || "";
-      el("api-status-badge").textContent = "Configured";
+      el("api-status-badge").textContent = "Ready";
       el("api-status-badge").className = "badge ok";
       el("api-fields").classList.add("hidden");
     } else {
-      el("api-status-badge").textContent = "Required";
-      el("api-status-badge").className = "badge warn";
-      el("api-fields").classList.remove("hidden");
+      el("api-status-badge").textContent = "Optional / Set Once";
+      el("api-status-badge").className = "badge info";
+      el("api-fields").classList.add("hidden");
     }
 
     el("auth-step-phone").classList.add("hidden");
@@ -176,9 +210,10 @@
     var apiId = parseInt(el("login-api-id").value, 10) || 0;
     var apiHash = el("login-api-hash").value.trim();
     var phone = el("login-phone").value.trim();
-    if (!apiId || !apiHash) {
+    var hasSavedApi = state.settings && state.settings.api_id > 0 && state.settings.api_hash;
+    if ((!apiId || !apiHash) && !hasSavedApi) {
       el("api-fields").classList.remove("hidden");
-      showToast("Enter Telegram API ID and API Hash", "err");
+      showToast("First-time setup: enter API ID & Hash once below (after that, Phone Number alone works!)", "err");
       return;
     }
     if (!phone) {
@@ -188,15 +223,19 @@
     el("btn-request-code").disabled = true;
     api("/api/auth/request_code", {
       method: "POST",
-      json: { phone: phone, api_id: apiId, api_hash: apiHash }
+      json: {
+        phone: phone,
+        api_id: apiId > 0 ? apiId : null,
+        api_hash: apiHash ? apiHash : null
+      }
     }).then(function (data) {
       state.auth = data.auth;
       showToast("OTP requested!", "ok");
+      el("btn-request-code").disabled = false;
       renderAuthOrApp();
     }).catch(function (err) {
-      showToast(err.message, "err");
-    }).finally(function () {
       el("btn-request-code").disabled = false;
+      showToast(err.message, "err");
     });
   };
 
@@ -266,11 +305,37 @@
     }
   };
 
+  el("btn-open-local-offline").onclick = function () {
+    el("auth-screen").classList.add("hidden");
+    el("app-shell").classList.remove("hidden");
+    switchTab("drive");
+    switchDriveSub("files");
+  };
+
+  el("btn-cycle-theme").onclick = function () {
+    var order = ["dark", "light", "silver_glass"];
+    var cur = (state.settings && state.settings.theme) || document.body.getAttribute("data-theme") || "dark";
+    var next = order[(order.indexOf(cur) + 1) % order.length];
+    applyTheme(next);
+    if (state.settings) {
+      state.settings.theme = next;
+      el("set-theme").value = next;
+      saveConfigObj(state.settings).catch(function () {});
+    }
+    showToast("Theme: " + next.replace("_", " "), "ok");
+  };
+
   // ---- TABS ----
   function switchTab(tab) {
     state.tab = tab;
-    var tabs = ["channels", "media", "backup", "settings"];
-    var titles = { channels: "Channels & Groups", media: "Media Vault", backup: "Auto Backup", settings: "Settings & APIs" };
+    var tabs = ["channels", "media", "drive", "backup", "settings"];
+    var titles = {
+      channels: "Channels & Groups",
+      media: "Media Timeline",
+      drive: "Cloud Drive & Files",
+      backup: "Auto Backup",
+      settings: "Settings & APIs"
+    };
     el("topbar-title").textContent = titles[tab] || "TeleVault";
     tabs.forEach(function (t) {
       el("tab-" + t).classList.toggle("hidden", t !== tab);
@@ -279,6 +344,7 @@
     for (var i = 0; i < navBtns.length; i++) {
       navBtns[i].classList.toggle("active", navBtns[i].getAttribute("data-tab") === tab);
     }
+    if (tab === "drive") switchDriveSub(state.driveSub || "cloud");
     if (tab === "backup") refreshBackupStatus();
     if (tab === "settings") {
       api("/api/settings").then(function (d) {
@@ -297,7 +363,12 @@
 
   el("btn-topbar-refresh").onclick = function () {
     if (state.tab === "channels") loadDialogs(true);
-    else if (state.tab === "media" && state.selectedPeerId) openChannelMedia(state.selectedPeerId, state.selectedPeerTitle);
+    else if (state.tab === "media") {
+      if (state.mediaFilter === "people") loadFaces();
+      else if (state.mediaFilter === "starred") loadStarredGallery();
+      else if (state.selectedPeerId) openChannelMedia(state.selectedPeerId, state.selectedPeerTitle);
+    }
+    else if (state.tab === "drive") switchDriveSub(state.driveSub || "cloud");
     else if (state.tab === "backup") refreshBackupStatus();
     else refreshAuth();
   };
@@ -351,6 +422,31 @@
       if (isTarget) subHtml += '<span class="badge ok">Backup Target</span>';
       info.querySelector(".chat-sub").innerHTML = subHtml;
 
+      var actWrap = document.createElement("div");
+      actWrap.className = "btn-row";
+      if (d.kind === "channel" || d.kind === "group" || d.kind === "saved") {
+        var bkBtn = document.createElement("button");
+        bkBtn.className = isTarget ? "btn sm primary" : "btn sm ghost";
+        bkBtn.textContent = isTarget ? "Target ✓" : "Use Backup";
+        bkBtn.onclick = function (e) {
+          e.stopPropagation();
+          setBackupChannel(d);
+        };
+        actWrap.appendChild(bkBtn);
+      }
+      var linkBtn = document.createElement("button");
+      linkBtn.className = "btn sm ghost";
+      linkBtn.textContent = "+ Drive";
+      linkBtn.onclick = function (e) {
+        e.stopPropagation();
+        api("/api/drive/folder/link", {
+          method: "POST",
+          json: { peer_id: d.id, name: d.title, color: avatarColor(d.id) }
+        }).then(function () {
+          showToast("Linked to Cloud Drive!", "ok");
+        }).catch(function (err) { showToast(err.message, "err"); });
+      };
+
       var act = document.createElement("button");
       act.className = "btn sm ghost";
       act.textContent = "Media";
@@ -358,9 +454,11 @@
         openChannelMedia(d.id, d.title);
       };
 
+      actWrap.appendChild(linkBtn);
+      actWrap.appendChild(act);
       card.appendChild(av);
       card.appendChild(info);
-      card.appendChild(act);
+      card.appendChild(actWrap);
       container.appendChild(card);
     });
   }
@@ -429,44 +527,162 @@
         state.hasMore = !!page.has_more;
         var items = page.items || [];
         state.mediaItems = reset ? items : state.mediaItems.concat(items);
-        appendMediaItems(items, reset);
+        renderMediaGallery();
         el("media-load-more-wrap").classList.toggle("hidden", !state.hasMore);
+        state.loadingMedia = false;
+        el("btn-load-more").textContent = "Load Older Media";
+        el("btn-load-more").disabled = false;
       })
       .catch(function (err) {
         showToast(err.message, "err");
-      })
-      .finally(function () {
         state.loadingMedia = false;
         el("btn-load-more").textContent = "Load Older Media";
         el("btn-load-more").disabled = false;
       });
   }
 
-  function appendMediaItems(items, reset) {
-    var isFilesTab = state.mediaFilter === "files";
+  function loadStars() {
+    api("/api/stars").then(function (d) {
+      var map = {};
+      (d.keys || []).forEach(function (k) { map[k] = true; });
+      state.starKeys = map;
+    }).catch(function () {});
+  }
+
+  function starKeyForTg(item) {
+    return "tg:" + item.peer_id + ":" + item.msg_id;
+  }
+
+  function toggleStarTgItem(item, btnEl) {
+    var key = starKeyForTg(item);
+    api("/api/stars/toggle", {
+      method: "POST",
+      json: {
+        key: key,
+        source: "tg",
+        peer_id: item.peer_id,
+        msg_id: item.msg_id,
+        drive_id: "",
+        name: item.file_name,
+        kind: item.kind,
+        size: item.size || 0,
+        date: item.date || 0
+      }
+    }).then(function (d) {
+      if (d.starred) state.starKeys[key] = true;
+      else delete state.starKeys[key];
+      if (btnEl) {
+        btnEl.textContent = d.starred ? "★" : "☆";
+        btnEl.classList.toggle("starred", !!d.starred);
+      }
+      if (state.mediaFilter === "starred") loadStarredGallery();
+    }).catch(function (e) { showToast(e.message, "err"); });
+  }
+
+  function loadStarredGallery() {
+    api("/api/stars").then(function (d) {
+      var list = (d.stars || []).filter(function (s) { return s.source === "tg"; }).map(function (s) {
+        return {
+          peer_id: s.peer_id,
+          msg_id: s.msg_id,
+          kind: s.kind,
+          file_name: s.name,
+          mime_type: "",
+          size: s.size,
+          date: s.date,
+          caption: "",
+          from_document: false
+        };
+      });
+      state.mediaItems = list;
+      state.hasMore = false;
+      el("media-load-more-wrap").classList.add("hidden");
+      renderMediaGallery();
+    });
+  }
+
+  function fmtMonthYear(sec) {
+    if (!sec) return "Undated";
+    var d = new Date(sec * 1000);
+    var months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    return months[d.getMonth()] + " " + d.getFullYear();
+  }
+
+  function renderMediaGallery() {
     var grid = el("media-grid");
     var filesList = el("files-list");
-    grid.classList.toggle("hidden", isFilesTab);
-    filesList.classList.toggle("hidden", !isFilesTab);
+    var facesPanel = el("faces-panel");
 
-    if (reset && items.length === 0) {
+    if (state.mediaFilter === "people") {
+      grid.classList.add("hidden");
+      filesList.classList.add("hidden");
+      el("media-empty").classList.add("hidden");
+      el("media-load-more-wrap").classList.add("hidden");
+      facesPanel.classList.remove("hidden");
+      return;
+    }
+    facesPanel.classList.add("hidden");
+
+    var q = (state.mediaSearch || "").trim().toLowerCase();
+    var filtered = (state.mediaItems || []).filter(function (it) {
+      if (!q) return true;
+      return (it.file_name || "").toLowerCase().indexOf(q) !== -1 ||
+        (it.caption || "").toLowerCase().indexOf(q) !== -1;
+    }).slice();
+
+    if (state.mediaSort === "oldest") {
+      filtered.sort(function (a, b) { return (a.date || 0) - (b.date || 0); });
+    } else if (state.mediaSort === "largest") {
+      filtered.sort(function (a, b) { return (b.size || 0) - (a.size || 0); });
+    } else if (state.mediaSort === "name") {
+      filtered.sort(function (a, b) { return String(a.file_name || "").localeCompare(String(b.file_name || "")); });
+    } else {
+      filtered.sort(function (a, b) { return (b.date || 0) - (a.date || 0); });
+    }
+
+    var isListMode = state.mediaFilter === "files" || state.mediaFilter === "audio" || state.mediaView === "list";
+    grid.classList.toggle("hidden", isListMode);
+    filesList.classList.toggle("hidden", !isListMode);
+    grid.innerHTML = "";
+    filesList.innerHTML = "";
+
+    if (filtered.length === 0) {
       el("media-empty").classList.remove("hidden");
-      el("media-empty").querySelector("p").textContent = "No items found in this filter.";
+      el("media-empty").querySelector("p").textContent = state.selectedPeerId || state.mediaFilter === "starred"
+        ? "No matching items found."
+        : "Select a channel or group from the Channels tab to view media.";
       return;
     }
     el("media-empty").classList.add("hidden");
 
-    items.forEach(function (item) {
-      if (isFilesTab) {
+    var lastHeader = "";
+    filtered.forEach(function (item) {
+      var monthLabel = fmtMonthYear(item.date);
+      if (state.mediaView === "timeline" && monthLabel !== lastHeader) {
+        lastHeader = monthLabel;
+        var hdr = document.createElement("div");
+        hdr.className = "timeline-header";
+        hdr.style.gridColumn = "1 / -1";
+        hdr.textContent = monthLabel;
+        if (isListMode) filesList.appendChild(hdr);
+        else grid.appendChild(hdr);
+      }
+
+      var starred = !!state.starKeys[starKeyForTg(item)];
+      if (isListMode) {
         var row = document.createElement("div");
         row.className = "file-row";
-        var ext = (item.file_name.split(".").pop() || "FILE").slice(0, 4).toUpperCase();
+        var ext = (item.file_name.split(".").pop() || item.kind || "FILE").slice(0, 4).toUpperCase();
         row.innerHTML =
           '<div class="file-ext">' + escapeHtml(ext) + '</div>' +
-          '<div class="chat-info"><div class="chat-title">' + escapeHtml(item.file_name) + '</div>' +
-          '<div class="chat-sub">' + fmtBytes(item.size) + ' • ' + escapeHtml(item.mime_type) + '</div></div>' +
+          '<div class="chat-info" style="cursor:pointer;"><div class="chat-title">' + escapeHtml(item.file_name) + '</div>' +
+          '<div class="chat-sub">' + fmtBytes(item.size) + ' • ' + fmtMonthYear(item.date) + '</div></div>' +
+          '<button class="btn sm ghost btn-row-star">' + (starred ? "★" : "☆") + '</button>' +
           '<button class="btn sm ghost btn-file-save">Save</button>' +
           '<button class="btn sm primary btn-file-ls">Send</button>';
+        row.querySelector(".chat-info").onclick = function () { openLightbox(item); };
+        var sbtn = row.querySelector(".btn-row-star");
+        sbtn.onclick = function () { toggleStarTgItem(item, sbtn); };
         row.querySelector(".btn-file-save").onclick = function () { saveMediaItem(item); };
         row.querySelector(".btn-file-ls").onclick = function () { sendLocalItem(item); };
         filesList.appendChild(row);
@@ -495,6 +711,15 @@
         tile.appendChild(db);
       }
 
+      var starBtn = document.createElement("button");
+      starBtn.className = "tile-star-btn" + (starred ? " starred" : "");
+      starBtn.textContent = starred ? "★" : "☆";
+      starBtn.onclick = function (e) {
+        e.stopPropagation();
+        toggleStarTgItem(item, starBtn);
+      };
+      tile.appendChild(starBtn);
+
       if (item.kind === "video") {
         var vb = document.createElement("span");
         vb.className = "tile-vid-badge";
@@ -507,15 +732,149 @@
     });
   }
 
+  el("media-search").oninput = function () {
+    state.mediaSearch = this.value;
+    renderMediaGallery();
+  };
+  el("media-sort").onchange = function () {
+    state.mediaSort = this.value;
+    renderMediaGallery();
+  };
+  el("media-view-mode").onchange = function () {
+    state.mediaView = this.value;
+    renderMediaGallery();
+  };
+
   var mediaChips = document.querySelectorAll("#media-filter-chips .chip");
   for (var i = 0; i < mediaChips.length; i++) {
     mediaChips[i].onclick = function () {
       for (var j = 0; j < mediaChips.length; j++) mediaChips[j].classList.remove("active");
       this.classList.add("active");
       state.mediaFilter = this.getAttribute("data-filter");
-      if (state.selectedPeerId) fetchMediaPage(true);
+      if (state.mediaFilter === "people") {
+        renderMediaGallery();
+        loadFaces();
+      } else if (state.mediaFilter === "starred") {
+        loadStarredGallery();
+      } else if (state.selectedPeerId) {
+        fetchMediaPage(true);
+      } else {
+        renderMediaGallery();
+      }
     };
   }
+
+  function loadFaces() {
+    api("/api/faces").then(function (d) {
+      state.faces = d.groups || [];
+      renderFaces();
+    }).catch(function () {});
+  }
+
+  function scanFaces(reset) {
+    el("btn-scan-faces").disabled = true;
+    el("btn-scan-faces").textContent = "Scanning...";
+    api("/api/faces/scan", { method: "POST", json: { reset: !!reset } }).then(function (d) {
+      el("btn-scan-faces").disabled = false;
+      el("btn-scan-faces").textContent = "Scan";
+      state.faces = d.groups || [];
+      showToast("Detected " + (d.new_faces || 0) + " face(s) offline", "ok");
+      renderFaces();
+    }).catch(function (e) {
+      el("btn-scan-faces").disabled = false;
+      el("btn-scan-faces").textContent = "Scan";
+      showToast(e.message, "err");
+    });
+  }
+
+  function renderFaces() {
+    var strip = el("faces-strip");
+    strip.innerHTML = "";
+    if (!state.faces || state.faces.length === 0) {
+      strip.innerHTML = '<p class="muted small">Tap Scan to group faces locally on your phone (0 data leaves your device).</p>';
+      el("faces-active-bar").classList.add("hidden");
+      el("faces-photos-grid").innerHTML = "";
+      return;
+    }
+    state.faces.forEach(function (g) {
+      var card = document.createElement("div");
+      card.className = "face-card";
+      card.innerHTML = '<img src="/api/files/preview?path=' + encodeURIComponent(g.cover_path) + '&token=' + encodeURIComponent(TOKEN) + '">' +
+        '<div class="face-name">' + escapeHtml(g.name) + ' (' + g.photo_paths.length + ')</div>';
+      card.onclick = function () {
+        state.activeFaceGroup = g;
+        renderActiveFacePhotos();
+      };
+      strip.appendChild(card);
+    });
+    if (!state.activeFaceGroup && state.faces.length > 0) {
+      state.activeFaceGroup = state.faces[0];
+    }
+    renderActiveFacePhotos();
+  }
+
+  function renderActiveFacePhotos() {
+    var g = state.activeFaceGroup;
+    var bar = el("faces-active-bar");
+    var grid = el("faces-photos-grid");
+    grid.innerHTML = "";
+    if (!g) { bar.classList.add("hidden"); return; }
+    bar.classList.remove("hidden");
+    el("faces-active-name").textContent = g.name + " • " + g.photo_paths.length + " photos";
+    g.photo_paths.forEach(function (p) {
+      var tile = document.createElement("div");
+      tile.className = "media-tile";
+      var img = document.createElement("img");
+      img.src = "/api/files/preview?path=" + encodeURIComponent(p) + "&token=" + encodeURIComponent(TOKEN);
+      tile.appendChild(img);
+      tile.onclick = function () {
+        openLocalImageLightbox(p);
+      };
+      grid.appendChild(tile);
+    });
+  }
+
+  function openLocalImageLightbox(path) {
+    releaseLightboxStage();
+    state.lightboxItem = null;
+    state.lightboxList = [];
+    el("lb-title").textContent = path.split("/").pop();
+    el("lb-subtitle").textContent = path;
+    el("lb-counter").textContent = "Local";
+    el("lb-prev").disabled = true;
+    el("lb-next").disabled = true;
+    var img = document.createElement("img");
+    img.src = "/api/files/preview?path=" + encodeURIComponent(path) + "&token=" + encodeURIComponent(TOKEN);
+    el("lb-stage").appendChild(img);
+    el("lb-caption").classList.add("hidden");
+    el("lightbox").classList.remove("hidden");
+  }
+
+  el("btn-scan-faces").onclick = function () { scanFaces(false); };
+  el("btn-rescan-faces").onclick = function () { scanFaces(true); };
+  el("btn-rename-face").onclick = function () {
+    if (!state.activeFaceGroup) return;
+    var nn = prompt("Person name:", state.activeFaceGroup.name);
+    if (!nn) return;
+    api("/api/faces/rename", { method: "POST", json: { id: state.activeFaceGroup.id, name: nn } }).then(function (d) {
+      state.faces = d.groups || [];
+      state.activeFaceGroup = state.faces.find(function (x) { return x.id === state.activeFaceGroup.id; }) || null;
+      renderFaces();
+    });
+  };
+  el("btn-upload-face-photos").onclick = function () {
+    if (!state.activeFaceGroup) return;
+    var g = state.activeFaceGroup;
+    showToast("Uploading " + g.photo_paths.length + " photos to Cloud Drive...", "");
+    var chain = Promise.resolve();
+    g.photo_paths.forEach(function (p) {
+      chain = chain.then(function () {
+        return api("/api/drive/upload_local", { method: "POST", json: { path: p, folder_id: state.driveFolderId || "root", vault: false } });
+      });
+    });
+    chain.then(function () { showToast("Uploaded " + g.name + "'s photos to Cloud!", "ok"); })
+      .catch(function (e) { showToast(e.message, "err"); });
+  };
 
   el("btn-load-more").onclick = function () { fetchMediaPage(false); };
   el("btn-go-channels").onclick = function () { switchTab("channels"); };
@@ -527,15 +886,15 @@
   el("btn-switch-channel").onclick = openMediaChannelSwitch;
   el("media-channel-banner-tap").onclick = openMediaChannelSwitch;
 
-  // ---- LIGHTBOX (WITH LEFT/RIGHT SWIPE & PREFETCH) ----
+  // ---- LIGHTBOX (WITH LEFT/RIGHT SWIPE, AUDIO PLAYER & VAULT STREAM) ----
   function releaseLightboxStage() {
     var stage = el("lb-stage");
-    var vids = stage.querySelectorAll("video");
-    for (var i = 0; i < vids.length; i++) {
+    var mediaEls = stage.querySelectorAll("video, audio");
+    for (var i = 0; i < mediaEls.length; i++) {
       try {
-        vids[i].pause();
-        vids[i].removeAttribute("src");
-        vids[i].load();
+        mediaEls[i].pause();
+        mediaEls[i].removeAttribute("src");
+        mediaEls[i].load();
       } catch (e) {}
     }
     stage.innerHTML = "";
@@ -545,7 +904,7 @@
 
   function openLightbox(item) {
     var list = state.mediaItems.filter(function (x) {
-      return x.kind === "image" || x.kind === "video";
+      return x.kind === "image" || x.kind === "video" || x.kind === "audio";
     });
     var idx = -1;
     for (var i = 0; i < list.length; i++) {
@@ -576,8 +935,14 @@
     el("lb-prev").disabled = idx <= 0;
     el("lb-next").disabled = (idx >= list.length - 1) && !state.hasMore;
 
+    var starEl = el("lb-star");
+    if (starEl) {
+      var st = !!state.starKeys[starKeyForTg(item)];
+      starEl.textContent = st ? "★" : "☆";
+    }
+
     var stage = el("lb-stage");
-    var url = streamUrl(item.peer_id, item.msg_id);
+    var url = item.__directUrl || streamUrl(item.peer_id, item.msg_id);
     if (item.kind === "video") {
       var vid = document.createElement("video");
       vid.controls = true;
@@ -585,6 +950,18 @@
       vid.setAttribute("playsinline", "true");
       vid.src = url;
       stage.appendChild(vid);
+    } else if (item.kind === "audio") {
+      var box = document.createElement("div");
+      box.style.textAlign = "center";
+      box.style.width = "92%";
+      box.innerHTML = '<div style="font-size:48px;margin-bottom:14px;">🎵</div><div style="margin-bottom:14px;font-weight:700;">' + escapeHtml(item.file_name) + '</div>';
+      var aud = document.createElement("audio");
+      aud.controls = true;
+      aud.autoplay = true;
+      aud.style.width = "100%";
+      aud.src = url;
+      box.appendChild(aud);
+      stage.appendChild(box);
     } else {
       var img = document.createElement("img");
       img.src = url;
@@ -728,12 +1105,20 @@
     state.lightboxIdx = -1;
   };
 
+  el("lb-star").onclick = function () {
+    if (state.lightboxItem && !state.lightboxItem.__driveId) {
+      toggleStarTgItem(state.lightboxItem, el("lb-star"));
+    }
+  };
+
   el("lb-save").onclick = function () {
-    if (state.lightboxItem) saveMediaItem(state.lightboxItem);
+    if (!state.lightboxItem) return;
+    if (state.lightboxItem.__driveId) saveDriveFile(state.lightboxItem.__driveId);
+    else saveMediaItem(state.lightboxItem);
   };
 
   el("lb-localsend").onclick = function () {
-    if (state.lightboxItem) sendLocalItem(state.lightboxItem);
+    if (state.lightboxItem && !state.lightboxItem.__driveId) sendLocalItem(state.lightboxItem);
   };
 
   function saveMediaItem(item) {
@@ -784,7 +1169,10 @@
   function refreshBackupStatus(pollOnly) {
     api("/api/device/status").then(function (dd) {
       var dev = dd.device || {};
+      state.isDesktop = !!dev.is_desktop;
       el("perm-warning").classList.toggle("hidden", !!dev.has_media);
+      var batBtn = el("btn-set-battery");
+      if (batBtn) batBtn.classList.toggle("hidden", !!dev.is_desktop);
     }).catch(function () {});
 
     api("/api/backup/status").then(function (data) {
@@ -814,6 +1202,10 @@
       if (!pollOnly && state.settings) {
         el("bk-photos").checked = !!state.settings.backup_photos;
         el("bk-videos").checked = !!state.settings.backup_videos;
+        el("bk-audio").checked = !!state.settings.backup_audio;
+        el("bk-docs").checked = !!state.settings.backup_docs;
+        el("bk-auto-split").checked = !!state.settings.auto_split_backup;
+        el("bk-split-mb").value = state.settings.split_threshold_mb || 1900;
         el("bk-upload-network").value = state.settings.upload_network || (state.settings.backup_wifi_only ? "wifi_only" : "wifi_and_mobile");
         el("bk-upload-mode").value = state.settings.upload_mode || "original";
         el("bk-folders").value = (state.settings.backup_folders || []).join(", ");
@@ -996,10 +1388,23 @@
     });
   }
 
+  el("btn-bk-whole-phone").onclick = function () {
+    el("bk-photos").checked = true;
+    el("bk-videos").checked = true;
+    el("bk-audio").checked = true;
+    el("bk-docs").checked = true;
+    el("bk-folders").value = "";
+    showToast("Whole-Phone Preset selected! Tap Apply Backup Settings.", "ok");
+  };
+
   el("btn-save-backup-rules").onclick = function () {
     if (!state.settings) return;
     state.settings.backup_photos = el("bk-photos").checked;
     state.settings.backup_videos = el("bk-videos").checked;
+    state.settings.backup_audio = el("bk-audio").checked;
+    state.settings.backup_docs = el("bk-docs").checked;
+    state.settings.auto_split_backup = el("bk-auto-split").checked;
+    state.settings.split_threshold_mb = Math.max(5, parseInt(el("bk-split-mb").value, 10) || 1900);
     state.settings.upload_network = el("bk-upload-network").value || "wifi_and_mobile";
     state.settings.backup_wifi_only = state.settings.upload_network === "wifi_only";
     state.settings.upload_mode = el("bk-upload-mode").value;
@@ -1034,9 +1439,771 @@
     });
   };
 
+  // ---- TELEFY CLOUD DRIVE, AES VAULT, PHONE FILES & CLEANER ----
+  function switchDriveSub(sub) {
+    state.driveSub = sub || "cloud";
+    var btns = document.querySelectorAll("#drive-subtabs .subtab-btn");
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].classList.toggle("active", btns[i].getAttribute("data-sub") === state.driveSub);
+    }
+    el("drive-cloud-view").classList.toggle("hidden", state.driveSub !== "cloud");
+    el("drive-vault-view").classList.toggle("hidden", state.driveSub !== "vault");
+    el("drive-files-view").classList.toggle("hidden", state.driveSub !== "files");
+    el("drive-cleaner-view").classList.toggle("hidden", state.driveSub !== "cleaner");
+
+    if (state.driveSub === "cloud") loadCloudFolder();
+    else if (state.driveSub === "vault") loadVaultView();
+    else if (state.driveSub === "files") loadPhoneFiles(state.fmPath || "");
+    else if (state.driveSub === "cleaner") loadCleaner();
+  }
+
+  var subBtns = document.querySelectorAll("#drive-subtabs .subtab-btn");
+  for (var i = 0; i < subBtns.length; i++) {
+    subBtns[i].onclick = function () { switchDriveSub(this.getAttribute("data-sub")); };
+  }
+
+  function loadCloudFolder() {
+    var url = "/api/drive/folder?folder_id=" + encodeURIComponent(state.driveFolderId || "root") +
+      "&vault=0&q=" + encodeURIComponent(state.driveSearch || "");
+    api(url).then(function (d) {
+      state.driveData = d.drive;
+      renderCloudDrive();
+    }).catch(function (e) { showToast(e.message, "err"); });
+  }
+
+  function renderCloudDrive() {
+    var dr = state.driveData;
+    if (!dr) return;
+    var crumbs = el("drive-crumbs");
+    crumbs.innerHTML = "";
+    (dr.breadcrumbs || []).forEach(function (c) {
+      var b = document.createElement("button");
+      b.className = "chip" + (c.id === state.driveFolderId ? " active" : "");
+      b.textContent = c.name;
+      b.onclick = function () {
+        state.driveFolderId = c.id;
+        state.driveSearch = "";
+        el("drive-search").value = "";
+        loadCloudFolder();
+      };
+      crumbs.appendChild(b);
+    });
+
+    var fgrid = el("drive-folders-grid");
+    fgrid.innerHTML = "";
+    (dr.subfolders || []).forEach(function (f) {
+      var card = document.createElement("div");
+      card.className = "folder-card";
+      card.style.borderLeftColor = f.color || "#3b82f6";
+      var tag = f.is_tg_group ? "TG Group" : (f.linked_peer_id ? "Linked Chat" : "Folder");
+      card.innerHTML = '<div class="folder-card-top"><span class="folder-name">📁 ' + escapeHtml(f.name) +
+        '</span><button class="btn sm ghost fld-menu" style="padding:2px 7px;">⋮</button></div>' +
+        '<span class="muted small">' + tag + '</span>';
+      card.onclick = function () {
+        if (f.linked_peer_id && !f.is_tg_group) {
+          openChannelMedia(f.linked_peer_id, f.name);
+        } else {
+          state.driveFolderId = f.id;
+          loadCloudFolder();
+        }
+      };
+      card.querySelector(".fld-menu").onclick = function (e) {
+        e.stopPropagation();
+        var acts = [
+          { title: "Open inside Drive", sub: "Upload & view Drive items in this folder", onClick: function () { state.driveFolderId = f.id; loadCloudFolder(); } },
+          { title: "Rename Folder", sub: f.name, onClick: function () {
+              var nn = prompt("New folder name:", f.name);
+              if (nn) api("/api/drive/folder/update", { method: "POST", json: { id: f.id, name: nn } }).then(loadCloudFolder);
+            }
+          },
+          { title: "Delete Folder", sub: "Keeps Telegram messages safe", onClick: function () {
+              api("/api/drive/folder/delete", { method: "POST", json: { id: f.id } }).then(loadCloudFolder);
+            }
+          }
+        ];
+        if (f.linked_peer_id) {
+          acts.unshift({ title: "Open Telegram Chat Media", sub: "View timeline & stream chat", onClick: function () { openChannelMedia(f.linked_peer_id, f.name); } });
+        }
+        openModal(f.name, acts, false);
+      };
+      fgrid.appendChild(card);
+    });
+
+    var flist = el("drive-files-list");
+    flist.innerHTML = "";
+    var files = dr.files || [];
+    if (files.length === 0 && (dr.subfolders || []).length === 0) {
+      flist.innerHTML = '<div class="empty-box"><p class="muted">No files yet. Tap + Upload Any File or + Folder.</p></div>';
+      return;
+    }
+    renderDriveFileRows(flist, files, false);
+  }
+
+  function renderDriveFileRows(container, files, isVault) {
+    files.forEach(function (f) {
+      var row = document.createElement("div");
+      row.className = "file-row";
+      var ext = (f.name.split(".").pop() || "FILE").slice(0, 4).toUpperCase();
+      var badge = (f.is_split ? (' <span class="badge info">SPLIT ×' + f.part_count + '</span>') : '') +
+        (f.encrypted ? ' <span class="badge ok">AES-256</span>' : '');
+      row.innerHTML = '<div class="file-ext">' + escapeHtml(ext) + '</div>' +
+        '<div class="chat-info"><div class="chat-title">' + escapeHtml(f.name) + '</div>' +
+        '<div class="chat-sub">' + fmtBytes(f.size) + badge + '</div></div>' +
+        '<button class="btn sm ghost drv-open">Open</button>' +
+        '<button class="btn sm primary drv-save">Save</button>' +
+        '<button class="btn sm ghost drv-more" style="padding:7px 8px;">⋮</button>';
+      row.querySelector(".drv-open").onclick = function () { openDriveItem(f); };
+      row.querySelector(".drv-save").onclick = function () { saveDriveFile(f.id); };
+      row.querySelector(".drv-more").onclick = function () {
+        var opts = [
+          { title: "Save to Phone Storage", sub: "Joins & decrypts automatically", onClick: function () { saveDriveFile(f.id); } },
+          { title: "Remove from Drive Index", sub: "Does not delete Telegram backup", onClick: function () {
+              api("/api/drive/file/delete", { method: "POST", json: { file_id: f.id } }).then(function () {
+                if (isVault) loadVaultView(); else loadCloudFolder();
+              });
+            }
+          }
+        ];
+        if (!isVault && state.driveData && state.driveData.all_folders) {
+          opts.unshift({
+            title: "Move to Another Folder",
+            sub: "Organize cloud folder",
+            onClick: function () {
+              openModal("Move File To", state.driveData.all_folders.map(function (fld) {
+                return {
+                  title: fld.name,
+                  sub: fld.id,
+                  onClick: function () {
+                    api("/api/drive/file/move", { method: "POST", json: { file_id: f.id, folder_id: fld.id } }).then(loadCloudFolder);
+                  }
+                };
+              }), false);
+            }
+          });
+        }
+        openModal(f.name, opts, false);
+      };
+      container.appendChild(row);
+    });
+  }
+
+  function openDriveItem(f) {
+    var url = "/api/drive/file/" + encodeURIComponent(f.id) + "/stream?token=" + encodeURIComponent(TOKEN);
+    var mime = (f.mime || "").toLowerCase();
+    var kind = mime.indexOf("video/") === 0 ? "video" : (mime.indexOf("audio/") === 0 ? "audio" : (mime.indexOf("image/") === 0 ? "image" : "file"));
+    if (kind === "file") {
+      saveDriveFile(f.id);
+      return;
+    }
+    var fakeItem = {
+      __driveId: f.id,
+      __directUrl: url,
+      peer_id: f.peer_id,
+      msg_id: (f.msg_ids && f.msg_ids[0]) || 0,
+      kind: kind,
+      file_name: f.name,
+      mime_type: f.mime,
+      size: f.size,
+      from_document: f.encrypted || f.is_split,
+      caption: f.encrypted ? "AES-256 Decrypted Stream" : (f.is_split ? "Multi-part Reassembled" : "")
+    };
+    state.lightboxList = [fakeItem];
+    openLightboxAt(0);
+  }
+
+  function saveDriveFile(fileId) {
+    showToast("Downloading, joining & saving to Downloads...", "");
+    api("/api/drive/file/" + encodeURIComponent(fileId) + "/save", { method: "POST" }).then(function (d) {
+      showToast("Saved: " + d.saved, "ok");
+    }).catch(function (e) { showToast(e.message, "err"); });
+  }
+
+  el("drive-search").oninput = function () {
+    state.driveSearch = this.value;
+    loadCloudFolder();
+  };
+
+  el("btn-new-folder").onclick = function () {
+    var colors = ["#3b82f6", "#10b981", "#f59e0b", "#ec4899", "#8b5cf6", "#06b6d4", "#ef4444", "#64748b"];
+    var pickedColor = colors[0];
+    el("modal-title").textContent = "New Cloud Folder";
+    el("modal-search").classList.add("hidden");
+    var body = el("modal-body");
+    body.innerHTML =
+      '<label class="field"><span>Folder Name</span><input id="m-fld-name" type="text" placeholder="e.g. Work Docs, Family Photos"></label>' +
+      '<span class="muted small">Folder Color</span>' +
+      '<div class="swatch-row" id="m-fld-swatches"></div>' +
+      '<div class="toggle-row" style="margin-bottom:10px;"><span>Also create Private Telegram Group (solo)</span>' +
+      '<label class="switch"><input id="m-fld-tg" type="checkbox"><span class="slider"></span></label></div>' +
+      '<button id="m-fld-create" class="btn primary full">Create Folder</button>';
+    var sw = el("m-fld-swatches");
+    colors.forEach(function (c, idx) {
+      var dot = document.createElement("button");
+      dot.type = "button";
+      dot.className = "swatch" + (idx === 0 ? " active" : "");
+      dot.style.background = c;
+      dot.onclick = function () {
+        pickedColor = c;
+        var all = sw.querySelectorAll(".swatch");
+        for (var k = 0; k < all.length; k++) all[k].classList.remove("active");
+        dot.classList.add("active");
+      };
+      sw.appendChild(dot);
+    });
+    el("modal-backdrop").classList.remove("hidden");
+    el("m-fld-create").onclick = function () {
+      var name = el("m-fld-name").value.trim();
+      var createTg = el("m-fld-tg").checked;
+      if (!name) return showToast("Enter a folder name", "err");
+      el("m-fld-create").disabled = true;
+      api("/api/drive/folder", {
+        method: "POST",
+        json: { name: name, parent_id: state.driveFolderId || "root", color: pickedColor, create_tg_group: createTg }
+      }).then(function () {
+        el("modal-backdrop").classList.add("hidden");
+        showToast("Folder created!", "ok");
+        loadCloudFolder();
+      }).catch(function (e) {
+        el("m-fld-create").disabled = false;
+        showToast(e.message, "err");
+      });
+    };
+  };
+
+  el("btn-link-chat").onclick = function () {
+    openChannelPicker(function (d) {
+      api("/api/drive/folder/link", {
+        method: "POST",
+        json: { peer_id: d.id, name: d.title, color: avatarColor(d.id) }
+      }).then(function () {
+        showToast("Linked " + d.title + " to Cloud Drive!", "ok");
+        loadCloudFolder();
+      }).catch(function (e) { showToast(e.message, "err"); });
+    });
+  };
+
+  el("btn-drive-upload").onclick = function () {
+    var inp = el("inp-drive-upload");
+    inp.value = "";
+    inp.click();
+  };
+  el("btn-drive-upload-folder").onclick = function () {
+    var inp = el("inp-drive-upload-folder");
+    inp.value = "";
+    inp.click();
+  };
+  el("drive-drop-hint").onclick = function () {
+    el("btn-drive-upload").click();
+  };
+
+  function uploadFileListWithRelPaths(fileArr, isVault) {
+    if (!fileArr || !fileArr.length) return Promise.resolve();
+    var total = fileArr.length;
+    showToast("Uploading " + total + " item(s)...", "");
+    var done = 0;
+    var chain = Promise.resolve();
+    for (var i = 0; i < fileArr.length; i++) {
+      (function (f) {
+        chain = chain.then(function () {
+          var fd = new FormData();
+          fd.append("file", f);
+          var rel = f.webkitRelativePath || f.__relPath || "";
+          var url = "/api/drive/upload?folder_id=" + encodeURIComponent(state.driveFolderId || "root") +
+            "&vault=" + (isVault ? "1" : "0") +
+            (rel ? ("&rel_path=" + encodeURIComponent(rel)) : "");
+          return apiUpload(url, fd).then(function () {
+            done++;
+            if (total > 2) showToast("Uploaded " + done + " / " + total + "...", "");
+          });
+        });
+      })(fileArr[i]);
+    }
+    return chain.then(function () {
+      showToast("Uploaded " + done + " file(s)!", "ok");
+      if (isVault) loadVaultView(); else loadCloudFolder();
+    }).catch(function (e) { showToast(e.message, "err"); });
+  }
+
+  el("inp-drive-upload").onchange = function () {
+    var files = [];
+    for (var i = 0; i < (this.files ? this.files.length : 0); i++) files.push(this.files[i]);
+    uploadFileListWithRelPaths(files, false);
+  };
+  el("inp-drive-upload-folder").onchange = function () {
+    var files = [];
+    for (var i = 0; i < (this.files ? this.files.length : 0); i++) files.push(this.files[i]);
+    uploadFileListWithRelPaths(files, false);
+  };
+
+  el("btn-drive-sync").onclick = function () {
+    api("/api/drive/sync", { method: "POST" }).then(function () {
+      showToast("Backed up Folder Index to Saved Messages!", "ok");
+    }).catch(function (e) { showToast(e.message, "err"); });
+  };
+
+  // ---- PRIVATE VAULT ----
+  function loadVaultView() {
+    api("/api/vault/status").then(function (d) {
+      var v = d.vault || {};
+      state.vaultUnlocked = !!v.unlocked;
+      el("vault-locked-box").classList.toggle("hidden", state.vaultUnlocked);
+      el("vault-unlocked-box").classList.toggle("hidden", !state.vaultUnlocked);
+      el("btn-vault-unlock").textContent = v.has_password ? "Unlock Private Vault" : "Create Password & Open Vault";
+      if (state.vaultUnlocked) {
+        el("vault-count-label").textContent = (v.item_count || 0) + " AES-256 encrypted file(s)";
+        api("/api/drive/folder?vault=1").then(function (fd) {
+          var list = el("vault-files-list");
+          list.innerHTML = "";
+          var files = (fd.drive && fd.drive.files) || [];
+          if (files.length === 0) {
+            list.innerHTML = '<div class="empty-box"><p class="muted">Vault is empty. Tap + Encrypt Upload to store sensitive files with AES-256.</p></div>';
+          } else {
+            renderDriveFileRows(list, files, true);
+          }
+        });
+      }
+    });
+  }
+
+  el("btn-vault-unlock").onclick = function () {
+    var pw = el("inp-vault-pass").value;
+    if (!pw || pw.length < 4) return showToast("Enter at least 4 characters", "err");
+    api("/api/vault/unlock", { method: "POST", json: { password: pw } }).then(function () {
+      el("inp-vault-pass").value = "";
+      showToast("Private Vault unlocked!", "ok");
+      loadVaultView();
+    }).catch(function (e) { showToast(e.message, "err"); });
+  };
+
+  el("btn-vault-lock").onclick = function () {
+    api("/api/vault/lock", { method: "POST" }).then(function () {
+      showToast("Vault locked", "");
+      loadVaultView();
+    });
+  };
+
+  el("btn-vault-upload").onclick = function () {
+    var inp = el("inp-vault-upload");
+    inp.value = "";
+    inp.click();
+  };
+  el("inp-vault-upload").onchange = function () {
+    var files = this.files;
+    if (!files || !files.length) return;
+    var fd = new FormData();
+    for (var i = 0; i < files.length; i++) fd.append("file", files[i]);
+    showToast("Encrypting AES-256 & uploading to Vault...", "");
+    apiUpload("/api/drive/upload?vault=1", fd).then(function () {
+      showToast("Encrypted & stored safely!", "ok");
+      loadVaultView();
+    }).catch(function (e) { showToast(e.message, "err"); });
+  };
+
+  // ---- PHONE FILE MANAGER & ZIP ARCHIVE TOOLS ----
+  function loadPhoneFiles(dirPath) {
+    state.fmPath = dirPath || "";
+    api("/api/files/list?path=" + encodeURIComponent(state.fmPath) + "&q=" + encodeURIComponent(state.fmSearch || ""))
+      .then(function (d) {
+        state.fmPath = d.current_path || "";
+        state.fmParent = d.parent_path || "";
+        state.fmRoot = d.root_path || "/sdcard";
+        state.fmEntries = d.entries || [];
+        state.isDesktop = !!d.is_desktop;
+        el("fm-cur-path").textContent = state.fmPath;
+        el("fm-allfiles-banner").classList.toggle("hidden", !!d.has_all_files);
+        el("btn-fm-up").disabled = !state.fmParent;
+        if (d.shortcuts && d.shortcuts.length) {
+          var sc = el("fm-shortcuts");
+          sc.innerHTML = "";
+          if (d.is_desktop) {
+            var drvB = document.createElement("button");
+            drvB.className = "chip";
+            drvB.textContent = "This PC";
+            drvB.onclick = function () { loadPhoneFiles("__drives__"); };
+            sc.appendChild(drvB);
+          }
+          d.shortcuts.forEach(function (s) {
+            var b = document.createElement("button");
+            b.className = "chip";
+            b.textContent = s.label;
+            b.onclick = function () { loadPhoneFiles(s.path); };
+            sc.appendChild(b);
+          });
+        }
+        renderPhoneFiles();
+      }).catch(function (e) { showToast(e.message, "err"); });
+  }
+
+  function renderPhoneFiles() {
+    var list = el("fm-entries-list");
+    list.innerHTML = "";
+    if (!state.fmEntries || state.fmEntries.length === 0) {
+      list.innerHTML = '<div class="empty-box"><p class="muted">Folder is empty (or grant All Files Access above to browse hidden system directories).</p></div>';
+      return;
+    }
+    state.fmEntries.forEach(function (entry) {
+      var row = document.createElement("div");
+      row.className = "file-row";
+      var icon = entry.is_dir ? "📁" : (entry.kind === "archive" ? "ZIP" : (entry.kind || "FILE").slice(0, 4).toUpperCase());
+      var checked = !!state.fmSelected[entry.path];
+      row.innerHTML =
+        '<input type="checkbox" class="chk-row fm-chk" ' + (checked ? 'checked' : '') + '>' +
+        '<div class="file-ext">' + escapeHtml(icon) + '</div>' +
+        '<div class="chat-info" style="cursor:pointer;"><div class="chat-title">' + escapeHtml(entry.name) + '</div>' +
+        '<div class="chat-sub">' + (entry.is_dir ? 'Folder' : fmtBytes(entry.size)) + '</div></div>' +
+        (entry.is_dir ? '' : '<button class="btn sm ghost fm-more" style="padding:7px 9px;">⋮</button>');
+      row.querySelector(".fm-chk").onclick = function (e) {
+        e.stopPropagation();
+        if (this.checked) state.fmSelected[entry.path] = true;
+        else delete state.fmSelected[entry.path];
+      };
+      row.querySelector(".chat-info").onclick = function () {
+        if (entry.is_dir) {
+          loadPhoneFiles(entry.path);
+        } else if (entry.name.toLowerCase().slice(-4) === ".zip") {
+          inspectZipFile(entry.path, entry.name);
+        } else if (entry.kind === "image") {
+          openLocalImageLightbox(entry.path);
+        } else {
+          openFileActionsModal(entry);
+        }
+      };
+      var more = row.querySelector(".fm-more");
+      if (more) more.onclick = function (e) { e.stopPropagation(); openFileActionsModal(entry); };
+      list.appendChild(row);
+    });
+  }
+
+  function inspectZipFile(zipPath, name) {
+    api("/api/files/zip/list?path=" + encodeURIComponent(zipPath)).then(function (d) {
+      var rows = (d.entries || []).map(function (ze) {
+        return { title: ze.name, sub: ze.is_dir ? "Directory" : (fmtBytes(ze.size) + " (compressed " + fmtBytes(ze.compressed_size) + ")"), onClick: function () {} };
+      });
+      rows.unshift({
+        title: "📦 Extract Archive Here",
+        sub: "Unzip into new folder next to " + name,
+        onClick: function () {
+          var dest = zipPath.replace(/\.zip$/i, "_extracted");
+          api("/api/files/zip/extract", { method: "POST", json: { zip_path: zipPath, dest_dir: dest } }).then(function (ex) {
+            showToast("Extracted " + ex.extracted + " file(s)!", "ok");
+            loadPhoneFiles(state.fmPath);
+          }).catch(function (e) { showToast(e.message, "err"); });
+        }
+      });
+      openModal("ZIP: " + name, rows, false);
+    }).catch(function (e) { showToast(e.message, "err"); });
+  }
+
+  function openFileActionsModal(entry) {
+    var actions = [
+      { title: "Upload to Cloud Drive", sub: "Save to current Drive folder (auto-splits large files)", onClick: function () {
+          showToast("Uploading " + entry.name + "...", "");
+          api("/api/drive/upload_local", { method: "POST", json: { path: entry.path, folder_id: state.driveFolderId || "root", vault: false } })
+            .then(function () { showToast("Uploaded to Cloud!", "ok"); })
+            .catch(function (e) { showToast(e.message, "err"); });
+        }
+      },
+      { title: "Encrypt & Upload to Private Vault", sub: "AES-256-GCM before upload", onClick: function () {
+          showToast("Encrypting & uploading " + entry.name + "...", "");
+          api("/api/drive/upload_local", { method: "POST", json: { path: entry.path, vault: true } })
+            .then(function () { showToast("Encrypted in Vault!", "ok"); })
+            .catch(function (e) { showToast(e.message, "err"); });
+        }
+      },
+      { title: state.isDesktop ? "Reveal in Explorer" : "Share via Android", sub: state.isDesktop ? "Open folder & select file" : "Open system share sheet", onClick: function () {
+          api("/api/files/action", { method: "POST", json: { action: "share", path: entry.path } })
+            .catch(function (e) { showToast(e.message, "err"); });
+        }
+      },
+      { title: "Rename", sub: entry.name, onClick: function () {
+          var nn = prompt("New name:", entry.name);
+          if (nn) api("/api/files/action", { method: "POST", json: { action: "rename", path: entry.path, target: nn } })
+            .then(function () { showToast("Renamed!", "ok"); loadPhoneFiles(state.fmPath); })
+            .catch(function (e) { showToast(e.message, "err"); });
+        }
+      },
+      { title: "Copy to Folder...", sub: "Enter destination directory", onClick: function () {
+          var dst = prompt("Destination folder path:", (state.fmRoot || "/sdcard") + "/Download");
+          if (dst) api("/api/files/action", { method: "POST", json: { action: "copy", path: entry.path, target: dst } })
+            .then(function () { showToast("Copied!", "ok"); loadPhoneFiles(state.fmPath); })
+            .catch(function (e) { showToast(e.message, "err"); });
+        }
+      },
+      { title: "Delete File", sub: "Permanently remove from phone", onClick: function () {
+          api("/api/files/action", { method: "POST", json: { action: "delete", path: entry.path } })
+            .then(function () { showToast("Deleted!", "ok"); loadPhoneFiles(state.fmPath); })
+            .catch(function (e) { showToast(e.message, "err"); });
+        }
+      }
+    ];
+    if (entry.name.toLowerCase().slice(-4) === ".zip") {
+      actions.unshift({ title: "Inspect / Extract ZIP", sub: "View archive contents", onClick: function () { inspectZipFile(entry.path, entry.name); } });
+    }
+    openModal(entry.name, actions, false);
+  }
+
+  el("btn-fm-allfiles").onclick = function () {
+    api("/api/files/all_access", { method: "POST" }).then(function () {
+      showToast("Grant All Files Access, then tap Reload", "");
+    });
+  };
+  el("btn-fm-up").onclick = function () { if (state.fmParent) loadPhoneFiles(state.fmParent); };
+  el("btn-fm-refresh").onclick = function () { loadPhoneFiles(state.fmPath); };
+  el("fm-search").oninput = function () { state.fmSearch = this.value; loadPhoneFiles(state.fmPath); };
+  var fmJumps = document.querySelectorAll(".fm-jump");
+  for (var i = 0; i < fmJumps.length; i++) {
+    fmJumps[i].onclick = function () {
+      var sub = this.getAttribute("data-sub");
+      var base = state.fmRoot || "/sdcard";
+      loadPhoneFiles(sub ? (base + "/" + sub) : base);
+    };
+  }
+  el("btn-fm-mkdir").onclick = function () {
+    var name = prompt("New folder name:");
+    if (!name) return;
+    api("/api/files/action", { method: "POST", json: { action: "mkdir", path: state.fmPath, target: name } })
+      .then(function () { showToast("Created!", "ok"); loadPhoneFiles(state.fmPath); })
+      .catch(function (e) { showToast(e.message, "err"); });
+  };
+  el("btn-fm-zip-sel").onclick = function () {
+    var sel = Object.keys(state.fmSelected);
+    if (!sel.length) return showToast("Select files using checkboxes first", "err");
+    var zname = prompt("ZIP filename:", "Archive_" + Math.floor(Date.now() / 1000) + ".zip");
+    if (!zname) return;
+    var sep = (state.fmPath || "").indexOf("\\") !== -1 ? "\\" : "/";
+    var baseDir = (state.fmPath && state.fmPath !== "This PC (Drives)") ? state.fmPath : (state.fmRoot || "/sdcard/Download");
+    var outZip = baseDir + sep + (zname.slice(-4).toLowerCase() === ".zip" ? zname : zname + ".zip");
+    api("/api/files/zip/create", { method: "POST", json: { paths: sel, out_zip: outZip } })
+      .then(function (d) {
+        state.fmSelected = {};
+        showToast("Created ZIP with " + d.added + " file(s)!", "ok");
+        loadPhoneFiles(state.fmPath);
+      }).catch(function (e) { showToast(e.message, "err"); });
+  };
+  el("btn-fm-up-sel").onclick = function () {
+    var sel = Object.keys(state.fmSelected);
+    if (!sel.length) return showToast("Select files using checkboxes first", "err");
+    showToast("Uploading " + sel.length + " file(s) to Cloud Drive...", "");
+    var chain = Promise.resolve();
+    sel.forEach(function (p) {
+      chain = chain.then(function () {
+        return api("/api/drive/upload_local", { method: "POST", json: { path: p, folder_id: state.driveFolderId || "root", vault: false } });
+      });
+    });
+    chain.then(function () {
+      state.fmSelected = {};
+      showToast("All selected files uploaded!", "ok");
+      renderPhoneFiles();
+    }).catch(function (e) { showToast(e.message, "err"); });
+  };
+
+  // ---- GLOBAL DRAG & DROP (WINDOWS NATIVE FOLDERS/FILES + BROWSER RECURSIVE) ----
+  window.__tvDragOverlay = function (show) {
+    var ov = el("global-drop-overlay");
+    if (!ov) return;
+    ov.classList.toggle("hidden", !show);
+    var inVault = state.tab === "drive" && state.driveSub === "vault" && state.vaultUnlocked;
+    el("drop-overlay-title").textContent = inVault
+      ? "Drop Files or Folders into AES-256 Private Vault"
+      : "Drop Files or Folders into Cloud Drive";
+  };
+
+  window.__tvDesktopDrop = function (paths) {
+    if (!paths || !paths.length) return;
+    var inVault = state.tab === "drive" && state.driveSub === "vault" && state.vaultUnlocked;
+    var targetFolder = state.driveFolderId || "root";
+    showToast("Uploading " + paths.length + " dropped item(s) (folders & files)...", "");
+    api("/api/drive/drop_paths", {
+      method: "POST",
+      json: { paths: paths, folder_id: targetFolder, vault: inVault }
+    }).then(function (d) {
+      showToast("Uploaded " + (d.uploaded_files || 0) + " file(s) & " + (d.created_folders || 0) + " folder(s)!", "ok");
+      if (inVault) loadVaultView();
+      else {
+        if (state.tab !== "drive") switchTab("drive");
+        loadCloudFolder();
+      }
+    }).catch(function (e) { showToast(e.message, "err"); });
+  };
+
+  (function setupHtmlDrop() {
+    var dragDepth = 0;
+    function readEntryRecursive(entry, prefix) {
+      return new Promise(function (resolve) {
+        if (!entry) return resolve([]);
+        if (entry.isFile) {
+          entry.file(function (f) {
+            f.__relPath = prefix ? (prefix + "/" + f.name) : f.name;
+            resolve([f]);
+          }, function () { resolve([]); });
+        } else if (entry.isDirectory) {
+          var reader = entry.createReader();
+          var allEntries = [];
+          function readBatch() {
+            reader.readEntries(function (batch) {
+              if (!batch || batch.length === 0) {
+                Promise.all(allEntries.map(function (ch) {
+                  return readEntryRecursive(ch, prefix ? (prefix + "/" + entry.name) : entry.name);
+                })).then(function (nested) {
+                  var flat = [];
+                  nested.forEach(function (a) { flat = flat.concat(a); });
+                  resolve(flat);
+                });
+              } else {
+                for (var i = 0; i < batch.length; i++) allEntries.push(batch[i]);
+                readBatch();
+              }
+            }, function () { resolve([]); });
+          }
+          readBatch();
+        } else {
+          resolve([]);
+        }
+      });
+    }
+
+    document.addEventListener("dragenter", function (e) {
+      if (e.dataTransfer && e.dataTransfer.types && e.dataTransfer.types.indexOf("Files") !== -1) {
+        dragDepth++;
+        window.__tvDragOverlay(true);
+      }
+    });
+    document.addEventListener("dragover", function (e) {
+      if (e.dataTransfer && e.dataTransfer.types && e.dataTransfer.types.indexOf("Files") !== -1) {
+        e.preventDefault();
+      }
+    });
+    document.addEventListener("dragleave", function () {
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) window.__tvDragOverlay(false);
+    });
+    document.addEventListener("drop", function (e) {
+      dragDepth = 0;
+      window.__tvDragOverlay(false);
+      if (!e.dataTransfer) return;
+      e.preventDefault();
+      var inVault = state.tab === "drive" && state.driveSub === "vault" && state.vaultUnlocked;
+      var items = e.dataTransfer.items;
+      if (items && items.length && items[0].webkitGetAsEntry) {
+        var promises = [];
+        for (var i = 0; i < items.length; i++) {
+          var ent = items[i].webkitGetAsEntry();
+          if (ent) promises.push(readEntryRecursive(ent, ""));
+        }
+        Promise.all(promises).then(function (lists) {
+          var allFiles = [];
+          lists.forEach(function (l) { allFiles = allFiles.concat(l); });
+          if (allFiles.length) uploadFileListWithRelPaths(allFiles, inVault);
+        });
+      } else if (e.dataTransfer.files && e.dataTransfer.files.length) {
+        var fs = [];
+        for (var j = 0; j < e.dataTransfer.files.length; j++) fs.push(e.dataTransfer.files[j]);
+        uploadFileListWithRelPaths(fs, inVault);
+      }
+    });
+  })();
+
+  // ---- STORAGE CLEANER & DEVICE STORAGE SAVER ----
+  function loadCleaner() {
+    el("cleaner-summary-text").textContent = "Scanning internal storage, duplicates & backed-up files...";
+    api("/api/cleaner/analyze").then(function (d) {
+      state.cleanerData = d;
+      var used = Math.max(0, (d.total_bytes || 0) - (d.free_bytes || 0));
+      el("cleaner-summary-text").textContent = fmtBytes(d.free_bytes) + " free of " + fmtBytes(d.total_bytes) + " (" + fmtBytes(used) + " used)";
+      var tot = Math.max(1, d.total_bytes || 1);
+      var cats = [
+        { label: "Photos (" + (d.images_count || 0) + ")", bytes: d.images_bytes || 0, color: "#3b82f6" },
+        { label: "Videos (" + (d.videos_count || 0) + ")", bytes: d.videos_bytes || 0, color: "#8b5cf6" },
+        { label: "Audio (" + (d.audio_count || 0) + ")", bytes: d.audio_bytes || 0, color: "#10b981" },
+        { label: "Docs & APKs (" + ((d.docs_count || 0) + (d.apk_count || 0)) + ")", bytes: (d.docs_bytes || 0) + (d.apk_bytes || 0), color: "#f59e0b" },
+        { label: "Archives (" + (d.archives_count || 0) + ")", bytes: d.archives_bytes || 0, color: "#ec4899" },
+        { label: "TeleVault Cache (" + (d.cache_count || 0) + ")", bytes: d.cache_bytes || 0, color: "#06b6d4" }
+      ];
+      el("cleaner-bar").innerHTML = cats.map(function (c) {
+        var pct = Math.max(0.5, (c.bytes * 100) / tot);
+        return '<div class="storage-seg" style="width:' + pct.toFixed(1) + '%;background:' + c.color + '"></div>';
+      }).join("");
+      el("cleaner-cats").innerHTML = cats.map(function (c) {
+        return '<div class="row-between" style="padding:3px 0;"><span><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:' + c.color + ';margin-right:6px;"></span>' +
+          c.label + '</span><strong>' + fmtBytes(c.bytes) + '</strong></div>';
+      }).join("");
+
+      var bu = d.backed_up_files || [];
+      el("cleaner-backedup-info").textContent = bu.length + " backed-up file(s) • Reclaimable: " + fmtBytes(d.backed_up_bytes || 0);
+      el("btn-clean-backedup").classList.toggle("hidden", bu.length === 0);
+      el("cleaner-backedup-list").innerHTML = "";
+      bu.slice(0, 12).forEach(function (f) {
+        var r = document.createElement("div");
+        r.className = "row-between";
+        r.innerHTML = '<span class="small" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeHtml(f.name) + '</span><span class="muted small">' + fmtBytes(f.size) + '</span>';
+        el("cleaner-backedup-list").appendChild(r);
+      });
+
+      var dups = d.duplicate_groups || [];
+      el("cleaner-dup-info").textContent = dups.length + " duplicate group(s) • Reclaimable: " + fmtBytes(d.duplicate_bytes || 0);
+      el("cleaner-dups-list").innerHTML = "";
+      dups.forEach(function (grp) {
+        var r = document.createElement("div");
+        r.className = "row-between";
+        r.style.padding = "5px 0";
+        var fname = (grp.files[0] && grp.files[0].name) || "Duplicate";
+        r.innerHTML = '<div style="min-width:0;flex:1;"><div class="chat-title">' + escapeHtml(fname) + '</div>' +
+          '<div class="muted small">' + grp.files.length + ' identical copies • ' + fmtBytes(grp.size) + ' each</div></div>' +
+          '<button class="btn sm danger">Keep 1</button>';
+        r.querySelector("button").onclick = function () {
+          var delPaths = grp.files.slice(1).map(function (x) { return x.path; });
+          api("/api/cleaner/delete_paths", { method: "POST", json: { paths: delPaths } }).then(function (res) {
+            showToast("Deleted " + res.deleted + " duplicate(s)!", "ok");
+            loadCleaner();
+          });
+        };
+        el("cleaner-dups-list").appendChild(r);
+      });
+
+      var large = d.large_files || [];
+      el("cleaner-large-list").innerHTML = "";
+      large.slice(0, 20).forEach(function (lf) {
+        var r = document.createElement("div");
+        r.className = "row-between";
+        r.style.padding = "5px 0";
+        r.innerHTML = '<div style="min-width:0;flex:1;"><div class="chat-title">' + escapeHtml(lf.name) + '</div>' +
+          '<div class="muted small">' + fmtBytes(lf.size) + '</div></div>' +
+          '<button class="btn sm ghost" style="margin-right:4px;">Cloud</button>' +
+          '<button class="btn sm danger">Del</button>';
+        var btns = r.querySelectorAll("button");
+        btns[0].onclick = function () {
+          showToast("Uploading " + lf.name + "...", "");
+          api("/api/drive/upload_local", { method: "POST", json: { path: lf.path, folder_id: state.driveFolderId || "root" } })
+            .then(function () { showToast("Uploaded to Cloud!", "ok"); })
+            .catch(function (e) { showToast(e.message, "err"); });
+        };
+        btns[1].onclick = function () {
+          api("/api/cleaner/delete_paths", { method: "POST", json: { paths: [lf.path] } }).then(function (res) {
+            if (res.deleted > 0) { showToast("Deleted!", "ok"); loadCleaner(); }
+            else showToast("Grant All Files Access in Phone Files tab to delete non-media files", "err");
+          });
+        };
+        el("cleaner-large-list").appendChild(r);
+      });
+    }).catch(function (e) { showToast(e.message, "err"); });
+  }
+
+  el("btn-cleaner-refresh").onclick = loadCleaner;
+  el("btn-clean-backedup").onclick = function () {
+    if (!state.cleanerData || !state.cleanerData.backed_up_files) return;
+    var paths = state.cleanerData.backed_up_files.map(function (x) { return x.path; });
+    if (!confirm("Delete " + paths.length + " local photos/videos already backed up to Telegram?")) return;
+    api("/api/cleaner/delete_paths", { method: "POST", json: { paths: paths } }).then(function (d) {
+      showToast("Freed " + d.deleted + " local files!", "ok");
+      loadCleaner();
+    });
+  };
+
   // ---- SETTINGS ----
   function fillSettingsForm(sdata) {
     var s = sdata.settings || {};
+    applyTheme(s.theme || "dark");
+    el("set-theme").value = s.theme || "dark";
     el("set-bk-enabled").checked = !!s.backup_enabled;
     el("set-upload-network").value = s.upload_network || (s.backup_wifi_only ? "wifi_only" : "wifi_and_mobile");
     el("set-bk-interval").value = s.backup_interval_mins || 5;
@@ -1058,14 +2225,25 @@
     el("set-ls-scheme").value = s.localsend_target_scheme || "https";
     el("set-ls-pin").value = s.localsend_pin || "";
     el("set-lan-enabled").checked = !!s.local_api_enabled;
+    el("set-web-access").checked = !!s.web_access_enabled;
     el("set-lan-port").value = s.local_api_port || 8787;
     el("set-lan-key").value = s.local_api_key || "";
     el("set-max-cache").value = s.max_cache_mb || 2048;
     el("set-cache-info").textContent = fmtBytes(sdata.cache_bytes || 0) + " (" + (sdata.cache_count || 0) + " items)";
-    el("set-lan-url").textContent = s.local_api_enabled
-      ? ("Listening: http://" + (sdata.local_ip || "127.0.0.1") + ":" + (s.local_api_port || 8787))
-      : "Disabled";
+    var lanUrlBase = "http://" + (sdata.local_ip || "127.0.0.1") + ":" + (s.local_api_port || 8787);
+    el("set-lan-url").textContent = s.local_api_enabled ? ("Listening: " + lanUrlBase) : "Disabled";
+    el("set-web-url").textContent = s.web_access_enabled
+      ? ("Open in PC Browser: " + lanUrlBase + "/?key=" + (s.local_api_key || ""))
+      : "Access Cloud Drive & Drag-Drop Upload from PC browser";
   }
+
+  el("set-theme").onchange = function () {
+    applyTheme(this.value);
+    if (state.settings) {
+      state.settings.theme = this.value;
+      saveConfigObj(state.settings).catch(function () {});
+    }
+  };
 
   function saveConfigObj(cfg) {
     return api("/api/settings", { method: "POST", json: cfg }).then(function (d) {
@@ -1094,6 +2272,7 @@
 
   el("btn-save-settings").onclick = function () {
     var cfg = Object.assign({}, state.settings || {});
+    cfg.theme = el("set-theme").value || "dark";
     cfg.backup_enabled = el("set-bk-enabled").checked;
     cfg.upload_network = el("set-upload-network").value || "wifi_and_mobile";
     cfg.backup_wifi_only = cfg.upload_network === "wifi_only";
@@ -1116,6 +2295,7 @@
     cfg.localsend_target_scheme = el("set-ls-scheme").value;
     cfg.localsend_pin = el("set-ls-pin").value.trim();
     cfg.local_api_enabled = el("set-lan-enabled").checked;
+    cfg.web_access_enabled = el("set-web-access").checked;
     cfg.local_api_port = parseInt(el("set-lan-port").value, 10) || 8787;
     cfg.local_api_key = el("set-lan-key").value.trim();
     cfg.max_cache_mb = parseInt(el("set-max-cache").value, 10) || 2048;

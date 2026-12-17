@@ -11,6 +11,14 @@
 
   <div id="toast" class="toast hidden"></div>
 
+  <div id="global-drop-overlay" class="drop-overlay hidden">
+    <div class="drop-overlay-card">
+      <div style="font-size:40px; margin-bottom:10px;">☁</div>
+      <h2 id="drop-overlay-title">Drop Files or Folders to Upload</h2>
+      <p id="drop-overlay-sub" class="muted small" style="margin-top:8px;">Multiple files &amp; nested subfolders supported automatically</p>
+    </div>
+  </div>
+
   <!-- AUTH / LOGIN SCREEN -->
   <div id="auth-screen" class="screen hidden">
     <div class="auth-wrap">
@@ -31,24 +39,6 @@
           <span id="step-pill-2fa" class="pill">3. 2FA</span>
         </div>
 
-        <!-- Collapsible API Credentials -->
-        <div class="api-box">
-          <button type="button" id="toggle-api-box" class="link-row">
-            <span>Telegram API Credentials (my.telegram.org)</span>
-            <span id="api-status-badge" class="badge warn">Required</span>
-          </button>
-          <div id="api-fields" class="api-fields">
-            <label class="field">
-              <span>API ID</span>
-              <input id="login-api-id" type="number" inputmode="numeric" placeholder="e.g. 12345678">
-            </label>
-            <label class="field">
-              <span>API Hash</span>
-              <input id="login-api-hash" type="text" placeholder="32-char hex api_hash">
-            </label>
-          </div>
-        </div>
-
         <!-- Step 1: Phone -->
         <div id="auth-step-phone">
           <label class="field">
@@ -56,6 +46,24 @@
             <input id="login-phone" type="tel" inputmode="tel" placeholder="+8801XXXXXXXXX" autocomplete="tel">
           </label>
           <button id="btn-request-code" class="btn primary full">Send Verification Code</button>
+        </div>
+
+        <!-- Collapsible Optional Custom API Credentials -->
+        <div class="api-box" style="margin-top:12px; margin-bottom:0;">
+          <button type="button" id="toggle-api-box" class="link-row">
+            <span>Optional: Custom API ID / Hash (my.telegram.org)</span>
+            <span id="api-status-badge" class="badge ok">Optional</span>
+          </button>
+          <div id="api-fields" class="api-fields hidden">
+            <label class="field">
+              <span>API ID (optional if saved)</span>
+              <input id="login-api-id" type="number" inputmode="numeric" placeholder="e.g. 12345678">
+            </label>
+            <label class="field">
+              <span>API Hash (optional if saved)</span>
+              <input id="login-api-hash" type="text" placeholder="32-char hex api_hash">
+            </label>
+          </div>
         </div>
 
         <!-- Step 2: OTP -->
@@ -94,6 +102,9 @@
       <button id="btn-skip-to-backup" class="btn ghost full" style="margin-top:8px;">
         Auto-Backup with Bot Token &amp; Local Server (Skip Login)
       </button>
+      <button id="btn-open-local-offline" class="btn ghost full" style="margin-top:8px;">
+        Open Phone File Manager &amp; Cleaner (Offline)
+      </button>
     </div>
   </div>
 
@@ -106,6 +117,7 @@
       </div>
       <div class="topbar-actions">
         <span id="topbar-sync-badge" class="sync-pill hidden">Syncing</span>
+        <button id="btn-cycle-theme" class="icon-btn" title="Switch Theme">◐</button>
         <button id="btn-topbar-refresh" class="icon-btn" title="Refresh">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
         </button>
@@ -137,11 +149,51 @@
           <button id="btn-switch-channel" class="btn sm ghost">Search / Switch</button>
         </div>
 
+        <div class="media-controls-bar">
+          <input id="media-search" type="search" placeholder="Filter file name or caption...">
+          <select id="media-sort">
+            <option value="newest">Newest</option>
+            <option value="oldest">Oldest</option>
+            <option value="largest">Largest</option>
+            <option value="name">Name A-Z</option>
+          </select>
+          <select id="media-view-mode">
+            <option value="timeline">Timeline</option>
+            <option value="grid">Grid</option>
+            <option value="list">List</option>
+          </select>
+        </div>
+
         <div class="chip-row" id="media-filter-chips">
           <button class="chip active" data-filter="media">All Media</button>
           <button class="chip" data-filter="photos">Photos</button>
           <button class="chip" data-filter="videos">Videos</button>
+          <button class="chip" data-filter="audio">Audio</button>
           <button class="chip" data-filter="files">Files</button>
+          <button class="chip" data-filter="starred">★ Starred</button>
+          <button class="chip" data-filter="people">👤 People</button>
+        </div>
+
+        <div id="faces-panel" class="card hidden">
+          <div class="row-between" style="margin-bottom:8px;">
+            <div>
+              <strong>On-Device People (Faces)</strong>
+              <p class="muted small">100% private offline grouping on this phone</p>
+            </div>
+            <div class="btn-row">
+              <button id="btn-scan-faces" class="btn sm primary">Scan</button>
+              <button id="btn-rescan-faces" class="btn sm ghost">Reset</button>
+            </div>
+          </div>
+          <div id="faces-strip" class="faces-strip"></div>
+          <div id="faces-active-bar" class="row-between hidden" style="margin:6px 0;">
+            <strong id="faces-active-name">Person</strong>
+            <div class="btn-row">
+              <button id="btn-rename-face" class="btn sm ghost">Rename</button>
+              <button id="btn-upload-face-photos" class="btn sm primary">Upload All to Cloud</button>
+            </div>
+          </div>
+          <div id="faces-photos-grid" class="media-grid"></div>
         </div>
 
         <div id="media-empty" class="empty-box hidden">
@@ -157,7 +209,134 @@
         </div>
       </section>
 
-      <!-- TAB 3: AUTO-BACKUP -->
+      <!-- TAB 3: TELEFY CLOUD DRIVE, PRIVATE VAULT, PHONE FILES & CLEANER -->
+      <section id="tab-drive" class="tab-panel hidden">
+        <div class="subtab-pills" id="drive-subtabs">
+          <button class="subtab-btn active" data-sub="cloud">Cloud Folders</button>
+          <button class="subtab-btn" data-sub="vault">Private Vault</button>
+          <button class="subtab-btn" data-sub="files">Phone Files</button>
+          <button class="subtab-btn" data-sub="cleaner">Cleaner</button>
+        </div>
+
+        <!-- SUB 1: CLOUD FOLDERS -->
+        <div id="drive-cloud-view">
+          <div class="crumb-bar" id="drive-crumbs"></div>
+          <div class="search-bar">
+            <input id="drive-search" type="search" placeholder="Search cloud folders &amp; files...">
+          </div>
+          <div class="btn-row" style="margin-bottom:10px; flex-wrap:wrap;">
+            <button id="btn-new-folder" class="btn sm primary">+ Folder</button>
+            <button id="btn-link-chat" class="btn sm ghost">+ Link Chat</button>
+            <button id="btn-drive-upload" class="btn sm ghost">+ Files</button>
+            <button id="btn-drive-upload-folder" class="btn sm ghost">+ Upload Folder</button>
+            <input id="inp-drive-upload" type="file" multiple class="hidden">
+            <input id="inp-drive-upload-folder" type="file" webkitdirectory directory multiple class="hidden">
+            <button id="btn-drive-sync" class="btn sm ghost">Sync Index</button>
+          </div>
+          <div id="drive-drop-hint" class="drop-hint-box">
+            <strong>Drag &amp; drop files, folders, or multiple items anywhere</strong>
+            <p class="muted small">Folders keep their hierarchy • Oversized files split automatically</p>
+          </div>
+          <div id="drive-folders-grid" class="folder-grid"></div>
+          <div id="drive-files-list" class="list-stack compact"></div>
+        </div>
+
+        <!-- SUB 2: PRIVATE ENCRYPTED VAULT (AES-256-GCM) -->
+        <div id="drive-vault-view" class="hidden">
+          <div id="vault-locked-box" class="card vault-hero">
+            <h3>AES-256 Private Vault</h3>
+            <p class="muted small" style="margin-bottom:12px;">Files are encrypted locally with 256-bit AES-GCM before uploading to Telegram. Keep your password safe.</p>
+            <label class="field">
+              <input id="inp-vault-pass" type="password" placeholder="Enter or create Vault passphrase (min 4 chars)">
+            </label>
+            <button id="btn-vault-unlock" class="btn primary full">Unlock Private Vault</button>
+          </div>
+          <div id="vault-unlocked-box" class="hidden">
+            <div class="card row-between">
+              <div>
+                <span class="badge ok">Unlocked (AES-256)</span>
+                <p id="vault-count-label" class="muted small">0 encrypted files</p>
+              </div>
+              <div class="btn-row">
+                <button id="btn-vault-upload" class="btn sm primary">+ Encrypt Upload</button>
+                <input id="inp-vault-upload" type="file" multiple class="hidden">
+                <button id="btn-vault-lock" class="btn sm danger">Lock</button>
+              </div>
+            </div>
+            <div id="vault-files-list" class="list-stack compact"></div>
+          </div>
+        </div>
+
+        <!-- SUB 3: PHONE LOCAL FILE MANAGER & ZIP -->
+        <div id="drive-files-view" class="hidden">
+          <div id="fm-allfiles-banner" class="card warn-card hidden">
+            <div>
+              <strong>All Files Access (Optional)</strong>
+              <p class="muted small">Allow full storage access to manage APKs, ZIPs, Downloads &amp; Documents across /sdcard.</p>
+            </div>
+            <button id="btn-fm-allfiles" class="btn sm primary">Allow</button>
+          </div>
+          <div class="card" style="padding:10px;">
+            <div class="row-between" style="margin-bottom:8px;">
+              <button id="btn-fm-up" class="btn sm ghost">Up</button>
+              <span id="fm-cur-path" class="small muted" style="flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">/sdcard</span>
+              <button id="btn-fm-refresh" class="btn sm ghost">Reload</button>
+            </div>
+            <input id="fm-search" type="search" placeholder="Search current folder..." style="margin-bottom:8px;">
+            <div id="fm-shortcuts" class="chip-row" style="padding-bottom:2px; margin-bottom:6px;">
+              <button class="chip fm-jump" data-sub="">Internal</button>
+              <button class="chip fm-jump" data-sub="DCIM">DCIM</button>
+              <button class="chip fm-jump" data-sub="Pictures">Pictures</button>
+              <button class="chip fm-jump" data-sub="Movies">Movies</button>
+              <button class="chip fm-jump" data-sub="Download">Download</button>
+              <button class="chip fm-jump" data-sub="Documents">Documents</button>
+            </div>
+            <div class="btn-row" style="flex-wrap:wrap;">
+              <button id="btn-fm-mkdir" class="btn sm ghost">+ Folder</button>
+              <button id="btn-fm-zip-sel" class="btn sm ghost">ZIP Selected</button>
+              <button id="btn-fm-up-sel" class="btn sm primary">Upload Selected to Cloud</button>
+            </div>
+          </div>
+          <div id="fm-entries-list" class="list-stack compact"></div>
+        </div>
+
+        <!-- SUB 4: STORAGE CLEANER & FREE UP SPACE -->
+        <div id="drive-cleaner-view" class="hidden">
+          <div class="card">
+            <div class="row-between">
+              <h3>Device Storage Analyzer</h3>
+              <button id="btn-cleaner-refresh" class="btn sm ghost">Scan</button>
+            </div>
+            <p id="cleaner-summary-text" class="muted small">Analyzing internal storage...</p>
+            <div id="cleaner-bar" class="storage-bar"></div>
+            <div id="cleaner-cats" class="list-stack compact" style="margin-top:8px;"></div>
+          </div>
+
+          <div class="card">
+            <div class="row-between" style="margin-bottom:6px;">
+              <div>
+                <strong>Free Up Space (Already Backed Up)</strong>
+                <p id="cleaner-backedup-info" class="muted small">0 files verified on Telegram</p>
+              </div>
+              <button id="btn-clean-backedup" class="btn sm danger hidden">Delete Safe Copies</button>
+            </div>
+            <div id="cleaner-backedup-list" class="list-stack compact"></div>
+          </div>
+
+          <div class="card">
+            <strong>Duplicate Files</strong>
+            <p id="cleaner-dup-info" class="muted small" style="margin-bottom:8px;">Scan to find identical copies</p>
+            <div id="cleaner-dups-list" class="list-stack compact"></div>
+          </div>
+
+          <div class="card">
+            <strong>Large Files (&gt;20 MB)</strong>
+            <div id="cleaner-large-list" class="list-stack compact" style="margin-top:8px;"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: AUTO-BACKUP -->
       <section id="tab-backup" class="tab-panel hidden">
         <div id="perm-warning" class="card warn-card hidden">
           <div>
@@ -276,6 +455,23 @@
             <span>Backup Videos (MP4, MOV, MKV)</span>
             <label class="switch"><input id="bk-videos" type="checkbox"><span class="slider"></span></label>
           </div>
+          <div class="toggle-row">
+            <span>Backup Music &amp; Audio (MP3, M4A, FLAC)</span>
+            <label class="switch"><input id="bk-audio" type="checkbox"><span class="slider"></span></label>
+          </div>
+          <div class="toggle-row">
+            <span>Backup Documents, APKs &amp; Archives</span>
+            <label class="switch"><input id="bk-docs" type="checkbox"><span class="slider"></span></label>
+          </div>
+          <button type="button" id="btn-bk-whole-phone" class="btn sm ghost full" style="margin:6px 0;">Enable Whole-Phone Backup (Photos+Videos+Audio+Docs)</button>
+          <div class="toggle-row">
+            <span>Auto-Split Files Larger Than Limit</span>
+            <label class="switch"><input id="bk-auto-split" type="checkbox"><span class="slider"></span></label>
+          </div>
+          <label class="field">
+            <span>Split Threshold (MB • 1900 for MTProto/Local, 45 for Cloud Bot)</span>
+            <input id="bk-split-mb" type="number" inputmode="numeric" value="1900">
+          </label>
           <label class="field" style="margin-top:6px;">
             <span>Upload Network</span>
             <select id="bk-upload-network">
@@ -306,6 +502,18 @@
 
       <!-- TAB 4: SETTINGS (API, LOCALSEND, CREDENTIALS) -->
       <section id="tab-settings" class="tab-panel hidden">
+        <div class="card">
+          <h3>Appearance &amp; Theme</h3>
+          <label class="field" style="margin-bottom:0;">
+            <span>App Theme</span>
+            <select id="set-theme">
+              <option value="dark">Dark Midnight</option>
+              <option value="light">Clean Light</option>
+              <option value="silver_glass">Silver Glass</option>
+            </select>
+          </label>
+        </div>
+
         <div class="card" id="settings-account-card">
           <div class="row-between">
             <div>
@@ -469,6 +677,13 @@
             </div>
             <label class="switch"><input id="set-lan-enabled" type="checkbox"><span class="slider"></span></label>
           </div>
+          <div class="toggle-row">
+            <div>
+              <strong>Cross-Device Web Portal (Browser Access)</strong>
+              <p id="set-web-url" class="muted small">Access Cloud Drive &amp; Drag-Drop Upload from PC browser</p>
+            </div>
+            <label class="switch"><input id="set-web-access" type="checkbox"><span class="slider"></span></label>
+          </div>
           <div class="grid2" style="margin-top:8px;">
             <label class="field">
               <span>Local API Port</span>
@@ -507,8 +722,17 @@
       </section>
     </main>
 
-    <!-- BOTTOM TAB BAR -->
+    <!-- SIDEBAR (DESKTOP) / BOTTOM TAB BAR (MOBILE) -->
     <nav class="bottom-nav">
+      <div class="desktop-sidebar-brand hidden-mobile">
+        <div class="brand-logo" style="width:36px;height:36px;border-radius:10px;">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 5L2 12.5l7 1.5M21 5l-2.5 15L9 14m12-9L9 14m0 0v5l3.5-3"/></svg>
+        </div>
+        <div>
+          <strong style="font-size:15px;">TeleVault</strong>
+          <div class="muted small">Cloud &amp; Backup</div>
+        </div>
+      </div>
       <button class="nav-btn active" data-tab="channels">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
         <span>Channels</span>
@@ -516,6 +740,10 @@
       <button class="nav-btn" data-tab="media">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
         <span>Media</span>
+      </button>
+      <button class="nav-btn" data-tab="drive">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+        <span>Drive</span>
       </button>
       <button class="nav-btn" data-tab="backup">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
@@ -525,6 +753,10 @@
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         <span>Settings</span>
       </button>
+      <div class="desktop-drop-hint hidden-mobile">
+        <strong>Drag &amp; Drop Ready</strong><br>
+        Drop files or folders anywhere to upload
+      </div>
     </nav>
   </div>
 
@@ -547,6 +779,7 @@
     </div>
     <div id="lb-caption" class="lb-caption hidden"></div>
     <div class="lb-actions">
+      <button id="lb-star" class="btn ghost">☆</button>
       <button id="lb-save" class="btn primary flex1">Save to Phone</button>
       <button id="lb-localsend" class="btn ghost flex1">LocalSend</button>
     </div>

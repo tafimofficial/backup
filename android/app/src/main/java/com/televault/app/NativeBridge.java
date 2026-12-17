@@ -66,6 +66,16 @@ public final class NativeBridge {
         return MediaHelper.scanDeviceMedia(appContext, includePhotos, includeVideos);
     }
 
+    public String scanDeviceMediaExtended(
+            boolean includePhotos,
+            boolean includeVideos,
+            boolean includeAudio,
+            boolean includeDocs
+    ) {
+        return MediaHelper.scanDeviceMediaExtended(
+                appContext, includePhotos, includeVideos, includeAudio, includeDocs);
+    }
+
     public String getNetworkType() {
         return MediaHelper.getNetworkType(appContext);
     }
@@ -83,6 +93,7 @@ public final class NativeBridge {
             JSONObject obj = new JSONObject();
             obj.put("has_media", MediaHelper.hasMediaPermission(appContext));
             obj.put("has_notifications", MediaHelper.hasNotificationPermission(appContext));
+            obj.put("has_all_files", MediaHelper.hasAllFilesAccess(appContext));
             obj.put("sdk_int", Build.VERSION.SDK_INT);
             obj.put("wifi_connected", MediaHelper.isWifiConnected(appContext));
             obj.put("local_ip", MediaHelper.getLocalIpAddress());
@@ -96,6 +107,13 @@ public final class NativeBridge {
         MainActivity act = activityRef.get();
         if (act != null) {
             act.runOnUiThread(act::requestAppPermissions);
+        }
+    }
+
+    public void requestAllFilesAccess() {
+        MainActivity act = activityRef.get();
+        if (act != null) {
+            act.runOnUiThread(act::openAllFilesAccessSettings);
         }
     }
 
@@ -150,5 +168,25 @@ public final class NativeBridge {
 
     public String saveToPublicStorage(String localPath, String fileName, String mimeType, String kind) {
         return MediaHelper.saveToPublicStorage(appContext, localPath, fileName, mimeType, kind);
+    }
+
+    public String listLocalFiles(String dirPath, String query) {
+        return MediaHelper.listLocalFiles(appContext, dirPath, query);
+    }
+
+    public String localFileAction(String action, String srcPath, String targetArg) {
+        return MediaHelper.localFileAction(appContext, action, srcPath, targetArg);
+    }
+
+    public String analyzeStorage() {
+        return MediaHelper.analyzeStorage(appContext);
+    }
+
+    public byte[] decodeLocalImageJpeg(String path, int maxDim) {
+        return MediaHelper.decodeLocalImageJpeg(path, maxDim);
+    }
+
+    public String scanLocalFaces(String scannedJson, int maxNewPhotos) {
+        return MediaHelper.scanLocalFaces(appContext, scannedJson, maxNewPhotos);
     }
 }

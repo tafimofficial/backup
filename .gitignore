@@ -13,6 +13,8 @@
 *.ap_
 *.dex
 *.so
+*.exe
+*.deflate
 
 # Keystores & local secrets
 *.jks

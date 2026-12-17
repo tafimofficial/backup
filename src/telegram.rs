@@ -701,6 +701,7 @@ impl TelegramManager {
                             "media" => item.kind == "image" || item.kind == "video",
                             "photos" => item.kind == "image",
                             "videos" => item.kind == "video",
+                            "audio" => item.kind == "audio",
                             "files" => item.kind == "file",
                             _ => true,
                         };
@@ -811,6 +812,142 @@ impl TelegramManager {
             .map_err(|e| format!("Send message failed: {e}"))?;
         Ok(sent.id())
     }
+
+    pub async fn get_saved_peer_id(&self) -> Result<i64, String> {
+        let dialogs = self.list_dialogs(false).await?;
+        if let Some(saved) = dialogs.into_iter().find(|d| d.kind == "saved") {
+            return Ok(saved.id);
+        }
+        let dialogs = self.list_dialogs(true).await?;
+        dialogs
+            .into_iter()
+            .find(|d| d.kind == "saved")
+            .map(|d| d.id)
+            .ok_or_else(|| "Saved Messages dialog not found. Please log in with Telegram first.".to_string())
+    }
+
+    pub async fn create_private_folder_chat(&self, title: &str) -> Result<DialogItem, String> {
+        let clean = title.trim();
+        if clean.is_empty() {
+            return Err("Folder name cannot be empty".to_string());
+        }
+        let client = self.get_client().await?;
+        let updates = client
+            .invoke(&tl::functions::channels::CreateChannel {
+                broadcast: false,
+                megagroup: true,
+                for_import: false,
+                forum: false,
+                title: clean.to_string(),
+                about: "TeleVault Cloud Drive folder (private storage group)".to_string(),
+                geo_point: None,
+                address: None,
+                ttl_period: None,
+            })
+            .await
+            .map_err(|e| format!("Create cloud group failed: {e}"))?;
+
+        let chats = match updates {
+            tl::enums::Updates::Updates(u) => u.chats,
+            tl::enums::Updates::Combined(u) => u.chats,
+            _ => Vec::new(),
+        };
+        let created_dialog_id = chats.into_iter().find_map(|ch| match ch {
+            tl::enums::Chat::Channel(c) => Some(-1_000_000_000_000i64 - c.id),
+            _ => None,
+        });
+
+        let dialogs = self.list_dialogs(true).await?;
+        if let Some(target_id) = created_dialog_id {
+            if let Some(found) = dialogs.iter().find(|d| d.id == target_id) {
+                return Ok(found.clone());
+            }
+        }
+        dialogs
+            .into_iter()
+            .find(|d| d.title == clean)
+            .ok_or_else(|| "Created private folder group, please refresh Channels".to_string())
+    }
+
+    pub async fn upload_file_with_caption(
+        &self,
+        peer_id: i64,
+        file_path: &Path,
+        file_name: &str,
+        mime: &str,
+        caption: &str,
+        as_media: bool,
+    ) -> Result<i32, String> {
+        let client = self.get_client().await?;
+        let pref = self.resolve_peer_ref(peer_id).await?;
+        let meta = tokio::fs::metadata(file_path)
+            .await
+            .map_err(|e| format!("Cannot read {}: {e}", file_path.display()))?;
+        let size = meta.len() as usize;
+        if size == 0 {
+            return Err("File is empty".to_string());
+        }
+
+        let mut file = tokio::fs::File::open(file_path)
+            .await
+            .map_err(|e| format!("Cannot open {}: {e}", file_path.display()))?;
+        let uploaded = client
+            .upload_stream(&mut file, size, file_name.to_string())
+            .await
+            .map_err(|e| format!("Upload stream failed: {e}"))?;
+
+        let eff_mime = if mime.trim().is_empty() {
+            mime_from_filename(file_name)
+        } else {
+            mime.trim()
+        };
+
+        let msg = if as_media && eff_mime.starts_with("image/") && size <= 10 * 1024 * 1024 {
+            InputMessage::new().text(caption).photo(uploaded)
+        } else if as_media && eff_mime.starts_with("video/") {
+            InputMessage::new()
+                .text(caption)
+                .mime_type(eff_mime)
+                .document(uploaded)
+        } else {
+            InputMessage::new()
+                .text(caption)
+                .mime_type(eff_mime)
+                .file(uploaded)
+        };
+
+        let sent = client
+            .send_message(pref, msg)
+            .await
+            .map_err(|e| format!("Send file failed: {e}"))?;
+        Ok(sent.id())
+    }
+
+    pub async fn download_message_to_path(
+        &self,
+        peer_id: i64,
+        msg_id: i32,
+        dest: &Path,
+    ) -> Result<u64, String> {
+        let client = self.get_client().await?;
+        let msg = self.get_message(peer_id, msg_id).await?;
+        let media = msg
+            .media()
+            .ok_or_else(|| format!("Message {msg_id} has no media"))?;
+        match media {
+            Media::Photo(p) => client
+                .download_media(&p, dest)
+                .await
+                .map_err(|e| format!("Download photo failed: {e}"))?,
+            Media::Document(d) => client
+                .download_media(&d, dest)
+                .await
+                .map_err(|e| format!("Download document failed: {e}"))?,
+            _ => return Err("Unsupported media for download".to_string()),
+        }
+        let len = tokio::fs::metadata(dest).await.map(|m| m.len()).unwrap_or(0);
+        Ok(len)
+    }
 }
 
 pub fn mime_from_filename(name: &str) -> &'static str {
@@ -836,10 +973,20 @@ pub fn mime_from_filename(name: &str) -> &'static str {
         "ts" => "video/mp2t",
         "pdf" => "application/pdf",
         "zip" => "application/zip",
+        "7z" => "application/x-7z-compressed",
+        "tar" => "application/x-tar",
+        "gz" => "application/gzip",
+        "rar" => "application/vnd.rar",
         "apk" => "application/vnd.android.package-archive",
         "mp3" => "audio/mpeg",
-        "m4a" => "audio/mp4",
-        "ogg" => "audio/ogg",
+        "m4a" | "m4b" => "audio/mp4",
+        "ogg" | "opus" => "audio/ogg",
+        "flac" => "audio/flac",
+        "wav" => "audio/wav",
+        "aac" => "audio/aac",
+        "txt" => "text/plain",
+        "json" => "application/json",
+        "csv" => "text/csv",
         _ => "application/octet-stream",
     }
 }
@@ -924,6 +1071,10 @@ pub fn classify_message_media(peer_id: i64, msg: &Message) -> Option<MediaItem> 
                 "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp" | "heic" | "heif" | "avif"
                     | "tif" | "tiff" | "jfif" | "dng"
             );
+            let is_audio_ext = matches!(
+                ext.as_str(),
+                "mp3" | "m4a" | "m4b" | "ogg" | "opus" | "flac" | "wav" | "aac" | "wma" | "amr"
+            );
 
             let is_video = !is_tgs
                 && (mime.starts_with("video/") || has_video_attr || is_video_ext);
@@ -931,6 +1082,11 @@ pub fn classify_message_media(peer_id: i64, msg: &Message) -> Option<MediaItem> 
                 && !is_video
                 && !is_sticker
                 && (mime.starts_with("image/") || is_image_ext || (has_image_attr && mime != "application/pdf"));
+            let is_audio = !is_tgs
+                && !is_video
+                && !is_image
+                && !is_sticker
+                && (mime.starts_with("audio/") || is_audio_ext);
 
             let (kind, source_kind, from_document) = if is_video {
                 (
@@ -948,6 +1104,8 @@ pub fn classify_message_media(peer_id: i64, msg: &Message) -> Option<MediaItem> 
                     "document_image".to_string(),
                     true,
                 )
+            } else if is_audio {
+                ("audio".to_string(), "audio".to_string(), true)
             } else {
                 ("file".to_string(), "document".to_string(), true)
             };

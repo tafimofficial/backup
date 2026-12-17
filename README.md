@@ -1,120 +1,131 @@
-# TeleVault — Rust-Powered Telegram Media Vault, Dual-Bot Auto-Backup & LocalSend APK
+# TeleVault — Rust-Powered Telegram Cloud Drive, Private Vault, Auto-Backup & LocalSend (Android + Windows)
 
-**TeleVault** is a fast, lightweight Android application (`~8.8 MB`, `minSdk 24` / Android 7.0+, `arm64-v8a` & `armeabi-v7a`) built with a **Rust core engine** (`grammers-client` pure-Rust MTProto, embedded Axum HTTP Byte-Range streamer, LocalSend v2 client/server, and automated backup queue) paired with a minimal native Android host.
+> **100% Pure-Rust Core Engine • Zero Ads • Zero Paywall • Android APK (`minSdk 24+`) & Native Windows Setup Installer (`.exe` with Built-in Uninstaller)**
 
----
-
-## Key Features
-
-- **Telegram MTProto Login**: Phone number + OTP + 2FA cloud password with persistent pure-Rust session storage.
-- **Channel & Group Media Vault**: Browse all channels, groups, and Saved Messages with live search (`Search / Switch`).
-- **Document-as-Media Rendering**: Images and videos uploaded as uncompressed Telegram files/documents (`.jpg`, `.png`, `.webp`, `.heic`, `.mp4`, `.mkv`, `.mov`, etc.) render directly in the **All Media / Photos / Videos** gallery (`DOC IMG` / `DOC VID`) with thumbnails, byte-range `<video>` streaming, and **left/right touch swipe**.
-- **Dual-Bot Auto-Backup for Private Channels**:
-  - **Bot #1 (Local Bot API Server)**: Connects to your self-hosted/Docker Telegram Bot API server (e.g., `http://192.168.1.50:8081`) for fast LAN uploads up to **2 GB**.
-  - **Bot #2 (Cloud Direct)**: Connects directly to `https://api.telegram.org` when away from home or when the local server is offline (files `> 49 MB` are safely deferred until your local server is back online).
-- **24/7 Silent Background Auto-Upload**: Checks every **5 minutes** via Android `JobScheduler` + `BootReceiver` with **zero persistent notifications**, configurable **Upload Network** (`Wi-Fi + Mobile Data`, `Wi-Fi Only`, `Mobile Data Only`), automatic `429 Too Many Requests` (`retry_after`) backoff, live **Remaining** upload count, and per-device **Local Backup Record** (`backup_state.json`) preserved across app updates (with one-tap **Export** / **Restore** in **Settings**).
-- **Large LRU Media Cache**: Default **2 GB (`2048 MB`)** local thumbnail & media cache (configurable in **Settings → Storage, Cache & Diagnostics**).
-- **LocalSend v2 & Built-in Phone LAN API**: Send Telegram media directly to LocalSend receivers on Wi-Fi, or enable the phone's built-in LAN upload/LocalSend API server (`:8787`) protected by an API key.
+**TeleVault** turns your own Telegram account (or Telegram Bots + Local Bot API Server) into a fast, private, cross-platform Cloud Drive, Timeline Media Gallery, Password-Locked AES-256 Vault, Local File Manager, Storage Cleaner, and 24/7 Auto-Backup solution.
 
 ---
 
-## Setup Guide: Where to Enter What (`কোথায় কী দেওয়া লাগবে`)
+## English Guide
 
-### 1. Telegram Account Login (For Browsing Channels / MTProto Backup)
-- **Where**: Launch Screen (`1. Phone` → **Telegram API Credentials**) or **Settings → Telegram MTProto API Credentials**.
-- **API ID** & **API Hash**: Create an app at [my.telegram.org/apps](https://my.telegram.org/apps) and paste your `api_id` and `api_hash`.
-- **Phone Number**: Enter with country code (e.g. `+8801XXXXXXXXX`) → tap **Send Verification Code** → enter **OTP** → enter **2FA Password** (if enabled).
-- **SOCKS5 Proxy URL (optional)**: `socks5://user:pass@host:1080` in **Settings**.
-
-> **Tip**: If you only want automated backup using **Bot Token + Channel ID** without logging into a Telegram account, tap **"Auto-Backup with Bot Token & Local Server (Skip Login)"** on the launch screen.
+### Key Features (Android & Windows Desktop)
+- **Phone-First Telegram MTProto Login**: Sign in using **Phone Number + OTP + 2FA Cloud Password**. Pure-Rust session (`session.json` + `me.json`) persists cleanly across app closes and restarts without logging out. Optional custom `api_id`/`api_hash` can be configured once on the device or baked in at compile time (`TELEVAULT_API_ID` / `TELEVAULT_API_HASH`).
+- **Channel & Group Media Timeline (`Channels` & `Media`)**:
+  - Browse all Channels, Groups, and Saved Messages with live search, **`Target ✓` / `Use Backup`** 1-tap target toggle, and **`+ Drive`** 1-tap folder linking.
+  - **Document-as-Media Rendering**: Images & videos sent as uncompressed files/documents (`.jpg`, `.png`, `.webp`, `.heic`, `.mp4`, `.mkv`, `.mov`, etc.) render inside the gallery (`DOC IMG` / `DOC VID`) with thumbnails, byte-range streaming, built-in **Audio Player**, **HEIC preview**, **Left/Right Touch Swipe & Arrow Keys**, **★ Starred** favorites, and **Timeline (Month/Year) / Grid / List** views.
+  - **On-Device People (Face Grouping)**: Runs **100% locally offline** on Android (`android.media.FaceDetector`) and Windows to group portrait faces cleanly without sending any photo or biometric data to external servers.
+- **Cloud Folders & Drag-and-Drop Drive (`Drive → Cloud Folders`)**:
+  - Unlimited color-coded folders and nested subfolders, solo **Private Telegram Group** creation, or linking existing channels/groups.
+  - **Recursive Folder & Multi-File Drag & Drop** on **Windows Desktop (`TeleVault.exe`)** and Browser: drop single files, multiple files, or nested folders directly onto the window to automatically recreate the folder tree in Cloud Drive.
+- **Client-Side Encrypted Private Vault (`Drive → Private Vault`)**:
+  - Password-protected Vault encrypting files locally in streaming **AES-256-GCM** (`PBKDF2-HMAC-SHA256`, 1 MB AEAD chunks) *before* uploading to Telegram (`*.tvenc`).
+- **Large File Auto-Split & Join**:
+  - Oversized files exceeding your split threshold (default `1900 MB` for Telegram `2 GB` limit, or e.g. `45 MB` for direct Cloud Bot) automatically split into `.part001`, `.part002`… + `.tvmanifest.json` and seamlessly reassemble on download/open.
+- **Local File Manager, ZIP Tools & Storage Cleaner (`Drive → Phone Files / Cleaner`)**:
+  - Full file browser (**Phone** `/sdcard` & `MediaStore` + optional All-Files Access; **Windows** `This PC` drives & libraries), rename, copy, move, delete, share / reveal in Explorer.
+  - **Pure-Rust ZIP Support**: Inspect archive contents, extract safely, or ZIP selected files/folders.
+  - **Storage Analyzer & Cleaner**: Category size breakdown bar, Large Files (`>20 MB`), Exact Duplicate Files finder, and **Free Up Space (Already Backed Up)** to safely reclaim local storage for verified uploaded items. Works offline without Telegram login.
+- **24/7 Auto-Backup + Dual-Bot Routing (`Backup`)**:
+  - **MTProto**, **Bot Token + Channel ID (Dual-Bot: Local Bot API Server up to 2 GB + Direct Cloud Bot #2 fallback)**, or **Custom HTTP API**.
+  - **Live Remaining Count** (`Uploaded`, `Remaining`, `Total Data`, `Failed`), Whole-Phone Preset (Photos, Videos, Audio, Documents/APKs), Auto-Split option, Network filter (`Wi-Fi + Mobile Data`, `Wi-Fi Only`, `Mobile Data Only`), silent 5-minute Android `JobScheduler` + `BootReceiver` (zero notifications).
+  - **Per-Device Local Record**: Uploaded history (`backup_state.json`) stays locally on each phone/PC across new app builds so already uploaded files never re-upload, plus one-tap **Export** (`Download/TeleVault/TeleVault_Backup_Record.json`) and **Restore**.
+- **Themes, LocalSend v2 & Cross-Device LAN Web Portal (`Settings`)**:
+  - 3 Themes (**Dark Midnight**, **Clean Light**, **Silver Glass**) + **2 GB (`2048 MB`)** default LRU cache budget.
+  - Send to **LocalSend** devices on Wi-Fi or turn on **Cross-Device Web Portal** (`http://<device-ip>:8787/?key=...`) to browse, drag-drop folders/files, and download from any browser on your LAN.
 
 ---
 
-### 2. Auto-Backup with Dual-Bot Setup (Local Server + Cloud Fallback)
-Add both of your bots as **Administrators** (with post messages permission) to the same private Telegram channel, then configure them in **Backup → Upload Method (`Bot Token + Channel ID`)** or **Settings → Upload API & Bot Credentials**:
+### Setup Guide (`Where to Enter What`)
 
-| Field | Where | What to Enter |
+| Setting / Feature | Where in App | What to Enter / Do |
 | :--- | :--- | :--- |
-| **Upload Method / Active Provider** | Backup / Settings | Select **`Bot Token + Channel ID (Local / Bot API)`** |
-| **Private Channel ID** | Backup / Settings | Channel ID like `-1001234567890` or `@channelusername` |
-| **Bot Routing Mode** | Backup / Settings | **`Auto`** (recommended), `Local Bot API Only`, or `Cloud Bot Only` |
-| **Bot #1 Token** | Backup / Settings | Token for the bot connected to your **Local Bot API Server** (handles up to 2 GB) |
-| **Local Bot API Server URL** | Backup / Settings | e.g. `http://192.168.1.50:8081` — tap **Auto-Detect** to scan LAN ports `8081, 8082, 8080, 8000` |
-| **Bot #2 Token (Cloud Direct)** | Backup / Settings | Token for your second bot on `https://api.telegram.org` (works anywhere without local server, `<= 49 MB`) |
-
-Use **Test Local #1** and **Test Cloud #2** to verify both bots can access your private channel before starting backup.
-
-#### How `Auto` Routing Decides Which Bot Uploads:
-1. At the start of each sync cycle, TeleVault probes your **Local Bot API Server URL** (`750ms` timeout).
-2. **Local Server Online** → Uploads via **Bot #1** (supports large videos up to 2 GB over LAN).
-3. **Local Server Offline / Outside Home** → Automatically switches to **Bot #2** (`https://api.telegram.org`). Files larger than `49 MB` are **deferred** (never lost or marked failed) and automatically upload once the Local Server is reachable again.
-4. Built-in `2.4s` upload pacing + automatic Telegram `429 retry_after` sleep prevent flood-wait failures.
+| **Telegram Login** | Launch Screen | Enter **Phone Number** (e.g. `+8801XXXXXXXXX`) → OTP → 2FA (if enabled). Expand **Optional: Custom API ID / Hash** once if not baked into build (`my.telegram.org`). |
+| **1-Tap Backup Channel** | **Channels** Tab | Tap **`Use Backup`** on any channel/group/Saved Messages (changes to **`Target ✓`**). |
+| **Dual-Bot (2 Bots in Private Channel)** | **Backup** or **Settings** | Select **`Bot Token + Channel ID`**, enter Private Channel ID (`-100...`), **Bot #1 Token** (Local Server up to `2 GB`), tap **Auto-Detect** for Docker/LAN Server URL, and add **Bot #2 Token** (Cloud direct `<=49 MB`). Set Routing to **`Auto`**. |
+| **Local Upload History Backup** | **Settings → Storage** | Tap **Export** to save `TeleVault_Backup_Record.json` in Downloads; tap **Restore** on a fresh install/device to avoid re-uploading. |
+| **Cross-Device Browser Portal** | **Settings → LocalSend & LAN** | Toggle **Cross-Device Web Portal** ON → open the shown `http://<ip>:8787/?key=...` URL on any PC/tablet on the same Wi-Fi. |
 
 ---
 
-### 3. 24/7 Silent Background & Upload Network
-- **Where**: **Settings → 24/7 Background Auto-Upload** (and **Backup → Backup Rules**).
-- **Background Auto-Upload (24/7)**: Toggle ON/OFF anytime from Settings.
-- **Upload Network**: Choose **`Wi-Fi + Mobile Data`**, **`Wi-Fi Only`**, or **`Mobile Data Only`**.
-- **Check Every (Min)**: Default `5` minutes (persisted across reboots via `JobScheduler` + `BootReceiver`).
-- **Silent Background (Zero Notification)**: Enabled by default — runs silently without posting status bar notifications.
-- **Allow Unrestricted 24/7 Background (Battery)**: Recommended one-tap setting on ColorOS/MIUI/OneUI/Android devices so the OS does not sleep the 5-minute background scheduler.
+## বাংলায় বিস্তারিত গাইড (`Bangla Guide`)
 
----
+### নতুন ও মূল ফিচারসমূহ (Android + Windows PC)
+- **সহজ লগইন ও স্থায়ী সেশন**: শুধু **Phone Number + OTP + 2FA** দিয়ে লগইন করুন। একবার API ID/Hash সেভ করলে (বা বিল্ডের সময় `TELEVAULT_API_ID` সেট করা থাকলে) পরবর্তীতে শুধু ফোন নম্বর দিয়েই লগইন হবে। অ্যাপ বন্ধ করলেও লগআউট হবে না (`session.json` ও `me.json` ফোনে/পিসিতে সংরক্ষিত থাকে)।
+- **১-ট্যাপ চ্যানেল সিলেক্ট ও Drive লিংক (`Channels`)**:
+  - **`Use Backup` (`Target ✓`)**: চাপলেই চ্যানেলটি অটো-ব্যাকআপের টার্গেট হিসেবে সেট হয়ে যাবে।
+  - **`+ Drive`**: চাপলে ওই চ্যানেল/গ্রুপটি **Cloud Drive**-এ ফোল্ডার হিসেবে লিংক হবে।
+  - **`Media`**: চ্যানেলের সব ছবি, ভিডিও, অডিও ও ডকুমেন্ট হিসেবে পাঠানো মিডিয়া (`DOC IMG` / `DOC VID`) টাইমলাইন/গ্রিড/লিস্ট আকারে দেখাবে।
+- **Windows Desktop Native App + Drag & Drop (`TeleVault-Setup-v1.1.0.exe`)**:
+  - সম্পূর্ণ Rust-এ তৈরি উইন্ডোজ ডেস্কটপ অ্যাপ ও **নেটিভ ইনস্টলার** (বিল্ট-ইন **`Uninstall.exe`** সহ; পোর্টেবল নয়)।
+  - উইন্ডোজ অ্যাপের যেকোনো জায়গায় **একসাথে একাধিক ফাইল, পুরো ফোল্ডার বা নেস্টেড সাব-ফোল্ডার** ড্র্যাগ করে ছেড়ে দিলে অরিজিনাল ফোল্ডার স্ট্রাকচার সহ সরাসরি ক্লাউডে আপলোড হয়ে যাবে।
+- **Cloud Folders ও Private Encrypted Vault (`Drive`)**:
+  - কালার-কোডেড ফোল্ডার, সাব-ফোল্ডার ও সোলো **Private Telegram Group** তৈরি করা যাবে।
+  - **AES-256 Private Vault**: ভল্ট পাসওয়ার্ড দিয়ে ফাইল আপলোড করার আগে ফোনে/পিসিতেই **AES-256-GCM** দিয়ে এনক্রিপ্ট হয়ে টেলিগ্রামে যাবে।
+- **বড় ফাইল Auto-Split & Join**:
+  - টেলিগ্রামের `2 GB` (বা Cloud Bot-এর `~45 MB`) লিমিটের চেয়ে বড় ফাইল অটোমেটিক `.part001`, `.part002`… আকারে ভাগ হয়ে আপলোড হবে এবং ডাউনলোডের সময় নিজে থেকেই জোড়া লেগে যাবে।
+- **Timeline Gallery, Audio Player, HEIC, Starred & People (`Media`)**:
+  - **Timeline (মাস অনুযায়ী)** / **Grid** / **List** ভিউ, সার্চ, সর্ট, **Audio Player**, **HEIC প্রিভিউ**, ডানে/বামে সুইপ, **★ Starred**, এবং সম্পূর্ণ অফলাইনে ফোনের ফটো থেকে **👤 People (Face Grouping)**।
+- **Phone/PC File Manager, ZIP & Storage Cleaner (`Drive → Phone Files / Cleaner`)**:
+  - অফলাইনেও ফাইল ব্রাউজ, রিনেম, কপি, ডিলিট, **ZIP দেখা/এক্সট্র্যাক্ট/তৈরি**, **Duplicate Finder**, **Large Files**, এবং আগে ব্যাকআপ হওয়া ছবি/ভিডিও নিরাপদে ডিলিট করে ফোনের জায়গা খালি করা (**Free Up Space**)।
+- **২৪/৭ সাইলেন্ট ব্যাকআপ, বাকি কাউন্টার ও ২ GB ক্যাশ**:
+  - কোনো নোটিফিকেশন ছাড়াই প্রতি ৫ মিনিটে চেক করে, কতটি ফাইল আপলোড হয়েছে (`Uploaded`) ও **কতটি আপলোড বাকি আছে (`Remaining`)** তা লাইভ দেখায়।
+  - আপলোড রেকর্ড প্রতিটি ফোনে লোকাল থাকে (নতুন ভার্সন ইনস্টল করলেও পুরোনো ফাইল আর ডুপ্লিকেট আপলোড হবে না), সাথে আছে **Export / Restore** বাটন ও **2 GB (`2048 MB`)** ডিফল্ট ক্যাশ।
+  - **৩টি থিম**: `Dark Midnight`, `Clean Light`, এবং `Silver Glass`।
 
-### 4. Custom Upload API, LocalSend & Built-in Phone LAN API
-- **Custom HTTP Upload API** (**Settings → Upload API & Bot Credentials**):
-  - `Custom Upload Endpoint URL`: Any HTTP endpoint accepting `multipart/form-data` (`file`, `filename`).
-  - `Custom Upload API Key / Bearer Token`: Sent in `Authorization: Bearer <key>` and `X-API-Key: <key>`.
-- **LocalSend Target** (**Settings → LocalSend & Local Share API**):
-  - Tap **Scan Wi-Fi Devices** or manually set `Target Host / IP`, `Port` (`53317`), `Protocol` (`HTTPS` / `HTTP`), and optional `PIN / API Token`.
-- **Built-in Phone Local API Server** (**Settings → LocalSend & Local Share API**):
-  - Enable to listen on `http://<phone-ip>:8787` for `GET /api/v1/health`, `POST /api/v1/upload` (authenticated via `X-API-Key` or `Authorization: Bearer`), and LocalSend v2 receiver endpoints (`/api/localsend/v2/...`).
+### কোথায় কী দেবেন (Setup Reference)
+1. **লগইন (MTProto)**: প্রথম স্ক্রিনে দেশ কোডসহ ফোন নম্বর (`+8801...`) → OTP → 2FA দিন। যদি আগে API না দেওয়া থাকে, নিচে `Optional: Custom API ID / Hash` খুলে `my.telegram.org` থেকে পাওয়া `API ID` ও `API Hash` একবার দিন (অথবা নিচের **Bot Token Skip Login** বা **Offline File Manager** ব্যবহার করুন)।
+2. **Dual-Bot ব্যাকআপ (Local Server + Cloud Bot #2)**: আপনার প্রাইভেট চ্যানেলে ২টি বট অ্যাডমিন করুন → **Backup / Settings**-এ **Bot Token + Channel ID** বেছে **Private Channel ID (`-100...`)**, **Bot #1 Token** (লোকাল Docker সার্ভার, **Auto-Detect** চাপলে নিজেই খুঁজবে), এবং **Bot #2 Token** (লোকাল সার্ভার বন্ধ থাকলে অটো আপলোড করবে) দিয়ে **`Auto`** মোড সেভ করুন।
+3. **Wi-Fi / Mobile Data**: **Settings → 24/7 Background Auto-Upload** বা **Backup Rules** থেকে `Wi-Fi + Mobile Data` / `Wi-Fi Only` / `Mobile Data Only` এবং **Whole-Phone Preset** চালু করতে পারবেন।
+4. **Windows ইনস্টল ও আনইনস্টল**: [Releases](https://github.com/tafimofficial/backup/releases) থেকে **`TeleVault-Setup-v1.1.0.exe`** ডাউনলোড করে ইনস্টল করুন। পরে আনইনস্টল করতে **Windows Settings → Installed apps** বা **Start Menu → Uninstall TeleVault** ব্যবহার করুন।
 
 ---
 
 ## Project Architecture
 
-```
-├── Cargo.toml                  # Rust crate (grammers, axum, tokio, reqwest+rustls, image, jni)
+```text
+├── Cargo.toml                        # Unified Rust crate (Android cdylib + Windows Desktop & Setup bins)
 ├── src/
-│   ├── lib.rs                  # JNI entrypoints & Tokio runtime bootstrap
-│   ├── config.rs               # Atomic persistent settings, backup state & ring-buffer logs
-│   ├── session.rs              # Pure-Rust grammers_session::Session backed by JSON
-│   ├── telegram.rs             # MTProto login (phone/OTP/2FA), dialogs, media & document classifier
-│   ├── thumb.rs                # Bounded LRU thumbnail cache + image resize + MediaMetadataRetriever hook
-│   ├── localsend.rs            # Dual-Bot router, LAN Bot API scanner, LocalSend v2 & phone LAN API server
-│   ├── backup.rs               # 5-min silent sync queue, deduplication, pacing & network enforcement
-│   ├── server.rs               # Embedded 127.0.0.1 HTTP Range streaming & UI server
-│   └── android_bridge.rs       # Safe JNI calls to Android MediaStore, networking & JobScheduler
-├── ui/                         # Zero-dependency dark mobile WebUI (included into Rust binary)
-│   ├── index.html
-│   ├── styles.css
-│   └── app.js
-└── android/                    # Minimal Java 17 Android host (zero Kotlin/AndroidX bloat)
-    └── app/src/main/java/com/televault/app/
-        ├── MainActivity.java
-        ├── BackupJobService.java
-        ├── BackupService.java
-        ├── BootReceiver.java
-        ├── MediaHelper.java
-        └── NativeBridge.java
+│   ├── lib.rs                        # JNI Android entrypoints & Desktop Tokio/Axum bootstrap
+│   ├── config.rs                     # Persistent settings, backup state, themes, optional TELEVAULT_API_ID
+│   ├── session.rs                    # Pure-Rust grammers_session::Session backed by atomic JSON
+│   ├── telegram.rs                   # MTProto login, dialogs, solo group creation, media & audio classifier
+│   ├── drive.rs                      # Cloud Folders, AES-256-GCM Vault, Split/Join, ZIP tools, Stars & Faces
+│   ├── backup.rs                     # 5-min background sync, Dual-Bot, network enforcement, Remaining tracker
+│   ├── localsend.rs                  # LAN Bot API scanner, LocalSend v2 client/server & Web Portal
+│   ├── server.rs                     # Embedded 127.0.0.1 HTTP Range streaming & full Drive/Cleaner/Media API
+│   ├── thumb.rs                      # Bounded LRU thumbnail & media cache (2 GB default)
+│   ├── android_bridge.rs             # Android JNI MediaStore, File Manager, Cleaner & FaceDetector bridge
+│   ├── win_bridge.rs                 # Windows Libraries, Explorer, Storage Analyzer & Face grouping bridge
+│   └── bin/
+│       ├── televault_desktop.rs      # Native Windows Edge WebView2 app + recursive Folder/File Drag & Drop
+│       └── televault_setup.rs        # Pure-Rust Win32 Native Installer & Built-in Uninstaller
+├── ui/                               # Responsive Desktop Sidebar + Mobile Tab WebUI (Dark / Light / Silver Glass)
+└── android/                          # Minimal Java 17 Android host (minSdk 24, arm64-v8a & armeabi-v7a)
 ```
 
 ---
 
 ## Building From Source
 
-### Prerequisites
-- Rust toolchain with targets: `aarch64-linux-android`, `armv7-linux-androideabi`
-- `cargo-ndk` (`cargo install cargo-ndk`)
-- Android SDK + NDK + JDK 17/21 + Gradle 8.x
+### Optional Build-Time Default Telegram API Credentials
+To bake your own Telegram app credentials into private builds (so users only enter their Phone Number without setting `API ID` / `API Hash`), set before compiling:
+```powershell
+$env:TELEVAULT_API_ID = "12345678"
+$env:TELEVAULT_API_HASH = "your_32_char_api_hash"
+```
 
-### Build Steps
+### Android APK (`minSdk 24+`)
 ```powershell
 $env:ANDROID_NDK_HOME = "$env:LOCALAPPDATA\Android\Sdk\ndk\<ndk-version>"
 cargo ndk -t arm64-v8a -t armeabi-v7a -P 24 -o "android\app\src\main\jniLibs" build --release
 gradle -p android assembleRelease
 ```
+Output: `android/app/build/outputs/apk/release/app-release.apk`
 
-The release APK is generated at `android/app/build/outputs/apk/release/app-release.apk`.
+### Windows Desktop Native Installer (`TeleVault-Setup.exe`)
+```powershell
+cargo build --release --features desktop --bin televault_desktop
+# Compress target/release/televault_desktop.exe -> target/release/televault_desktop.deflate & generate target/release/televault.ico
+cargo build --release --features installer --bin televault_setup
+```
+Output: `target/release/televault_setup.exe` (single native Windows Setup + built-in Uninstaller).

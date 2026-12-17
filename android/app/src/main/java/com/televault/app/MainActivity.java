@@ -3,11 +3,15 @@ package com.televault.app;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.Intent;
 import android.graphics.Color;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.view.View;
 import android.view.ViewGroup;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -19,11 +23,13 @@ import java.util.List;
 
 public class MainActivity extends Activity {
     private static final int REQ_PERMS = 2001;
+    private static final int REQ_FILE_CHOOSER = 2002;
     private WebView webView;
     private FrameLayout rootLayout;
     private View customVideoView;
     private WebChromeClient chromeClient;
     private WebChromeClient.CustomViewCallback customViewCallback;
+    private ValueCallback<Uri[]> fileUploadCallback;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -80,6 +86,32 @@ public class MainActivity extends Activity {
                 }
                 webView.setVisibility(View.VISIBLE);
             }
+
+            @Override
+            public boolean onShowFileChooser(
+                    WebView view,
+                    ValueCallback<Uri[]> filePathCallback,
+                    FileChooserParams fileChooserParams
+            ) {
+                if (fileUploadCallback != null) {
+                    fileUploadCallback.onReceiveValue(null);
+                }
+                fileUploadCallback = filePathCallback;
+                try {
+                    Intent intent = fileChooserParams != null
+                            ? fileChooserParams.createIntent()
+                            : new Intent(Intent.ACTION_GET_CONTENT);
+                    if (fileChooserParams == null) {
+                        intent.addCategory(Intent.CATEGORY_OPENABLE);
+                        intent.setType("*/*");
+                    }
+                    startActivityForResult(intent, REQ_FILE_CHOOSER);
+                    return true;
+                } catch (Throwable t) {
+                    fileUploadCallback = null;
+                    return false;
+                }
+            }
         };
         webView.setWebChromeClient(chromeClient);
 
@@ -98,6 +130,33 @@ public class MainActivity extends Activity {
                 }
             });
         }).start();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_FILE_CHOOSER && fileUploadCallback != null) {
+            Uri[] results = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
+            fileUploadCallback.onReceiveValue(results);
+            fileUploadCallback = null;
+        }
+    }
+
+    public void openAllFilesAccessSettings() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
+                intent.setData(Uri.parse("package:" + getPackageName()));
+                startActivity(intent);
+                return;
+            } catch (Throwable ignored) {}
+            try {
+                Intent intent = new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION);
+                startActivity(intent);
+            } catch (Throwable ignored) {}
+        } else {
+            requestAppPermissions();
+        }
     }
 
     public void requestAppPermissions() {
