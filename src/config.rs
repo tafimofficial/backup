@@ -168,6 +168,8 @@ pub struct BackupState {
     #[serde(default)]
     pub uploaded_hashes: HashSet<String>,
     #[serde(default)]
+    pub uploaded_loose_keys: HashSet<String>,
+    #[serde(default)]
     pub remote_synced_msg_ids: HashMap<i64, i32>,
     #[serde(default)]
     pub remote_receipts_count: u64,

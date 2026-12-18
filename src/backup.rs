@@ -3,12 +3,13 @@ use crate::config::{now_secs, BackupRecord, ConfigStore};
 use crate::localsend::{
     is_local_bot_server_reachable, upload_to_custom_api, upload_via_bot_api,
 };
-use crate::telegram::TelegramManager;
+use crate::telegram::{ManifestScanEntry, TelegramManager};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Mutex, Notify, RwLock};
@@ -30,6 +31,20 @@ pub struct BackupFileReceipt {
     pub provider: String,
     pub parts: usize,
     pub uploaded_at: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BackupChannelManifest {
+    pub v: u32,
+    pub app: String,
+    pub kind: String, // "channel_manifest"
+    pub chat_id: i64,
+    pub chat_title: String,
+    pub generated_at: u64,
+    pub newest_msg_id: i32,
+    pub counts_by_kind: HashMap<String, usize>,
+    pub total_entries: usize,
+    pub entries: Vec<ManifestScanEntry>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -106,6 +121,10 @@ impl BackupEngine {
 
     pub async fn invalidate_pending_cache(&self) {
         *self.pending_cache.write().await = (0, 0);
+    }
+
+    pub fn sync_log_warn(&self, msg: String) {
+        self.config.add_log("WARN", msg);
     }
 
     pub fn trigger_scan(&self) {
@@ -195,10 +214,253 @@ impl BackupEngine {
             last_scan_ts: live.last_scan_ts,
             last_error: live.last_error,
             wifi_connected: wifi,
-            remote_receipts_count: st.remote_receipts_count.max(st.uploaded_hashes.len() as u64),
+            remote_receipts_count: st
+                .remote_receipts_count
+                .max(st.uploaded_hashes.len() as u64)
+                .max(st.uploaded_loose_keys.len() as u64),
             remote_syncing: live.remote_syncing,
             recent: st.recent.into_iter().collect(),
         }
+    }
+
+    async fn resolve_peer_async(&self, cfg: &crate::config::AppConfig) -> Option<i64> {
+        if let Some(id) = resolve_backup_peer_id(cfg) {
+            return Some(id);
+        }
+        if cfg.upload_provider == "bot_api" && !cfg.bot_chat_id.trim().is_empty() {
+            if let Ok(id) = self.tg.resolve_chat_target_id(&cfg.bot_chat_id).await {
+                return Some(id);
+            }
+        }
+        None
+    }
+
+    pub async fn build_and_upload_channel_manifest(&self) -> Result<(usize, usize, String), String> {
+        let _guard = self.run_lock.lock().await;
+        let cfg = self.config.get_config();
+        let Some(peer_id) = self.resolve_peer_async(&cfg).await else {
+            return Err("No backup channel selected (set Backup Channel or -100... ID first)".to_string());
+        };
+        if !self.tg.session.has_auth_key() {
+            return Err("Telegram account must be signed in to scan channel history".to_string());
+        }
+
+        {
+            let mut live = self.live.write().await;
+            live.running = true;
+            live.remote_syncing = true;
+            live.queue_total = 0;
+            live.queue_done_in_run = 0;
+            live.current_file = None;
+            live.last_error = None;
+            live.state_label = "Scanning channel history (images, videos, docs, files)...".to_string();
+        }
+
+        let scanned_cnt = Arc::new(AtomicUsize::new(0));
+        let found_cnt = Arc::new(AtomicUsize::new(0));
+        let done_flag = Arc::new(AtomicBool::new(false));
+
+        let ticker_live = Arc::new(tokio::sync::Notify::new());
+        let sc_t = Arc::clone(&scanned_cnt);
+        let fd_t = Arc::clone(&found_cnt);
+        let df_t = Arc::clone(&done_flag);
+        let live_state_ref = &self.live;
+        let _ = ticker_live;
+
+        // Run scan concurrently with lightweight progress label updater using tokio::select!
+        let sc_cb = Arc::clone(&scanned_cnt);
+        let fd_cb = Arc::clone(&found_cnt);
+        let scan_fut = self.tg.scan_all_channel_entries_for_manifest(peer_id, move |s, f| {
+            sc_cb.store(s, Ordering::Relaxed);
+            fd_cb.store(f, Ordering::Relaxed);
+        });
+        tokio::pin!(scan_fut);
+
+        let scan_res = loop {
+            tokio::select! {
+                res = &mut scan_fut => break res,
+                _ = tokio::time::sleep(Duration::from_millis(500)) => {
+                    let s = sc_t.load(Ordering::Relaxed);
+                    let f = fd_t.load(Ordering::Relaxed);
+                    if s > 0 {
+                        let mut live = live_state_ref.write().await;
+                        live.state_label = format!("Scanning channel: {s} msgs • {f} files found...");
+                    }
+                }
+            }
+        };
+        done_flag.store(true, Ordering::Relaxed);
+        let _ = df_t;
+
+        let scan = match scan_res {
+            Ok(v) => v,
+            Err(err) => {
+                let mut live = self.live.write().await;
+                live.running = false;
+                live.remote_syncing = false;
+                live.last_error = Some(err.clone());
+                live.state_label = "Channel scan failed".to_string();
+                return Err(err);
+            }
+        };
+
+        // Deduplicate named entries cleanly (keeping newest msg_id) while preserving every unique file
+        let mut seen_loose: HashSet<String> = HashSet::new();
+        let mut deduped: Vec<ManifestScanEntry> = Vec::with_capacity(scan.entries.len());
+        let mut counts_by_kind: HashMap<String, usize> = HashMap::new();
+
+        for ent in scan.entries {
+            if !ent.loose_key.is_empty() && !seen_loose.insert(ent.loose_key.clone()) {
+                continue;
+            }
+            *counts_by_kind.entry(ent.kind.clone()).or_insert(0) += 1;
+            deduped.push(ent);
+        }
+
+        let total_entries = deduped.len();
+        let chat_title = if !cfg.backup_chat_title.trim().is_empty() {
+            cfg.backup_chat_title.clone()
+        } else if !cfg.bot_chat_id.trim().is_empty() {
+            cfg.bot_chat_id.clone()
+        } else {
+            format!("Channel {peer_id}")
+        };
+
+        let manifest = BackupChannelManifest {
+            v: 2,
+            app: "televault".to_string(),
+            kind: "channel_manifest".to_string(),
+            chat_id: peer_id,
+            chat_title: chat_title.clone(),
+            generated_at: now_secs(),
+            newest_msg_id: scan.newest_msg_id,
+            counts_by_kind: counts_by_kind.clone(),
+            total_entries,
+            entries: deduped.clone(),
+        };
+
+        let json_bytes = serde_json::to_vec_pretty(&manifest).map_err(|e| format!("{e}"))?;
+        let manifest_name = format!("TeleVault_Channel_Manifest_{peer_id}.tvbackup.json");
+        let tmp_path = self
+            .config
+            .paths
+            .file_cache_dir
+            .join(format!("manifest_{peer_id}_{}.tvbackup.json", now_secs()));
+        tokio::fs::write(&tmp_path, &json_bytes)
+            .await
+            .map_err(|e| format!("Failed writing manifest JSON: {e}"))?;
+
+        {
+            let mut live = self.live.write().await;
+            live.state_label = format!("Uploading {manifest_name} ({total_entries} files)...");
+        }
+
+        let caption = format!(
+            "TeleVault Channel Backup Manifest ({total_entries} files across {} msgs indexed for cross-device resume)",
+            scan.scanned_messages
+        );
+
+        let upload_res: Result<Option<i32>, String> = if cfg.upload_provider == "mtproto" {
+            self.tg
+                .upload_file_with_caption(
+                    peer_id,
+                    &tmp_path,
+                    &manifest_name,
+                    "application/json",
+                    &caption,
+                    false,
+                )
+                .await
+                .map(Some)
+        } else {
+            match upload_receipt_sidecar(&self.tg, &cfg, &tmp_path, &manifest_name, None).await {
+                Ok(mid) => Ok(mid),
+                Err(bot_err) => {
+                    self.config
+                        .add_log("WARN", format!("Manifest Bot API fallback to MTProto: {bot_err}"));
+                    self.tg
+                        .upload_file_with_caption(
+                            peer_id,
+                            &tmp_path,
+                            &manifest_name,
+                            "application/json",
+                            &caption,
+                            false,
+                        )
+                        .await
+                        .map(Some)
+                }
+            }
+        };
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+
+        let uploaded_mid = match upload_res {
+            Ok(mid) => mid,
+            Err(err) => {
+                let mut live = self.live.write().await;
+                live.running = false;
+                live.remote_syncing = false;
+                live.last_error = Some(err.clone());
+                live.state_label = "Manifest upload failed".to_string();
+                return Err(err);
+            }
+        };
+
+        {
+            let mut st = self.config.backup_state.write().unwrap();
+            let mut newly_added_bytes = 0u64;
+            for ent in &deduped {
+                if !ent.loose_key.is_empty() && st.uploaded_loose_keys.insert(ent.loose_key.clone()) {
+                    newly_added_bytes = newly_added_bytes.saturating_add(ent.size);
+                }
+            }
+            st.total_uploaded_bytes = st.total_uploaded_bytes.saturating_add(newly_added_bytes);
+            let max_mid = uploaded_mid.unwrap_or(scan.newest_msg_id).max(scan.newest_msg_id);
+            if max_mid > 0 {
+                let prev = st.remote_synced_msg_ids.get(&peer_id).copied().unwrap_or(0);
+                if max_mid > prev {
+                    st.remote_synced_msg_ids.insert(peer_id, max_mid);
+                }
+            }
+            st.remote_receipts_count = st
+                .remote_receipts_count
+                .max(st.uploaded_loose_keys.len() as u64)
+                .max(st.uploaded_hashes.len() as u64);
+            st.total_uploaded_count = st
+                .total_uploaded_count
+                .max(st.uploaded_keys.len().max(st.uploaded_loose_keys.len()) as u64);
+            st.push_record(BackupRecord {
+                name: manifest_name.clone(),
+                kind: "file".to_string(),
+                size: json_bytes.len() as u64,
+                status: "ok".to_string(),
+                message: format!(
+                    "Indexed {total_entries} channel files into 1 JSON{}",
+                    uploaded_mid.map(|id| format!(" (msg #{id})")).unwrap_or_default()
+                ),
+                timestamp: now_secs(),
+            });
+        }
+        let _ = self.config.save_backup_state();
+        self.invalidate_pending_cache().await;
+
+        self.config.add_log(
+            "INFO",
+            format!(
+                "Uploaded 1-time channel manifest '{manifest_name}': {total_entries} files from {} msgs",
+                scan.scanned_messages
+            ),
+        );
+
+        {
+            let mut live = self.live.write().await;
+            live.running = false;
+            live.remote_syncing = false;
+            live.last_scan_ts = now_secs();
+            live.state_label = format!("Indexed {total_entries} files -> 1 JSON");
+        }
+
+        Ok((scan.scanned_messages, total_entries, manifest_name))
     }
 
     pub async fn sync_remote_receipts(&self, force_full: bool) -> Result<(usize, usize), String> {
@@ -211,7 +473,7 @@ impl BackupEngine {
         cfg: &crate::config::AppConfig,
         force_full: bool,
     ) -> Result<(usize, usize), String> {
-        let Some(peer_id) = resolve_backup_peer_id(cfg) else {
+        let Some(peer_id) = self.resolve_peer_async(cfg).await else {
             return Err("No backup channel selected".to_string());
         };
         if !self.tg.session.has_auth_key() {
@@ -250,6 +512,20 @@ impl BackupEngine {
         {
             let mut st = self.config.backup_state.write().unwrap();
             for val in scan.receipts {
+                if val.get("kind").and_then(|v| v.as_str()) == Some("channel_manifest") {
+                    if let Ok(manifest) = serde_json::from_value::<BackupChannelManifest>(val) {
+                        for ent in manifest.entries {
+                            if !ent.loose_key.trim().is_empty()
+                                && st.uploaded_loose_keys.insert(ent.loose_key.clone())
+                            {
+                                imported += 1;
+                                st.total_uploaded_bytes =
+                                    st.total_uploaded_bytes.saturating_add(ent.size);
+                            }
+                        }
+                    }
+                    continue;
+                }
                 let Ok(rec) = serde_json::from_value::<BackupFileReceipt>(val) else {
                     continue;
                 };
@@ -259,6 +535,10 @@ impl BackupEngine {
                 }
                 if !rec.quick_hash.trim().is_empty() && st.uploaded_hashes.insert(rec.quick_hash.clone()) {
                     is_new = true;
+                }
+                if !rec.name.trim().is_empty() && rec.size > 0 {
+                    st.uploaded_loose_keys
+                        .insert(loose_key(&rec.name, rec.size));
                 }
                 if is_new {
                     imported += 1;
@@ -284,8 +564,13 @@ impl BackupEngine {
                     st.remote_synced_msg_ids.insert(peer_id, scan.newest_msg_id);
                 }
             }
-            st.remote_receipts_count = st.remote_receipts_count.max(st.uploaded_hashes.len() as u64);
-            st.total_uploaded_count = st.total_uploaded_count.max(st.uploaded_keys.len() as u64);
+            st.remote_receipts_count = st
+                .remote_receipts_count
+                .max(st.uploaded_hashes.len() as u64)
+                .max(st.uploaded_loose_keys.len() as u64);
+            st.total_uploaded_count = st
+                .total_uploaded_count
+                .max(st.uploaded_keys.len().max(st.uploaded_loose_keys.len()) as u64);
         }
         let _ = self.config.save_backup_state();
         self.invalidate_pending_cache().await;
@@ -902,6 +1187,13 @@ fn filter_pending_items(
             if st.uploaded_keys.contains(&key) || st.failed_keys.contains(&key) {
                 return false;
             }
+            if !st.uploaded_loose_keys.is_empty()
+                && st
+                    .uploaded_loose_keys
+                    .contains(&loose_key(&item.name, item.size))
+            {
+                return false;
+            }
             if !st.uploaded_hashes.is_empty() {
                 if let Some(qh) = compute_quick_hash(Path::new(&item.path), item.size) {
                     if st.uploaded_hashes.contains(&qh) {
@@ -912,6 +1204,10 @@ fn filter_pending_items(
             true
         })
         .collect()
+}
+
+pub fn loose_key(name: &str, size: u64) -> String {
+    format!("{size}:{}", name.trim().to_ascii_lowercase())
 }
 
 pub fn resolve_backup_peer_id(cfg: &crate::config::AppConfig) -> Option<i64> {
@@ -1200,6 +1496,54 @@ mod tests {
         };
         let remaining = filter_pending_items(&cfg, &st, vec![item]);
         let _ = std::fs::remove_file(&tmp);
+        assert_eq!(remaining.len(), 0);
+    }
+
+    #[test]
+    fn channel_manifest_loose_key_dedup() {
+        let manifest = BackupChannelManifest {
+            v: 2,
+            app: "televault".to_string(),
+            kind: "channel_manifest".to_string(),
+            chat_id: -1004378007098,
+            chat_title: "Personal Drive".to_string(),
+            generated_at: 1766035200,
+            newest_msg_id: 11340,
+            counts_by_kind: HashMap::new(),
+            total_entries: 1,
+            entries: vec![ManifestScanEntry {
+                msg_id: 11339,
+                name: "PTT-20260826-WA0005.opus".to_string(),
+                size: 12902,
+                loose_key: loose_key("PTT-20260826-WA0005.opus", 12902),
+                kind: "audio".to_string(),
+                mime: "audio/opus".to_string(),
+                date: 1766000000,
+            }],
+        };
+        let bytes = serde_json::to_vec(&manifest).unwrap();
+        let parsed: BackupChannelManifest = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(parsed.entries.len(), 1);
+        let mut st = crate::config::BackupState::default();
+        st.uploaded_loose_keys
+            .insert(parsed.entries[0].loose_key.clone());
+        let mut cfg = AppConfig::default();
+        cfg.backup_folder_mode = "all_except_excluded".to_string();
+        let item = android_bridge::DeviceMediaItem {
+            id: 7,
+            path: "/storage/emulated/0/WhatsApp/Media/WhatsApp Voice Notes/PTT-20260826-WA0005.opus"
+                .to_string(),
+            name: "PTT-20260826-WA0005.opus".to_string(),
+            mime: "audio/opus".to_string(),
+            size: 12902,
+            date_modified: 123456,
+            kind: "audio".to_string(),
+            bucket: "WhatsApp Voice Notes".to_string(),
+            width: 0,
+            height: 0,
+            duration_ms: 0,
+        };
+        let remaining = filter_pending_items(&cfg, &st, vec![item]);
         assert_eq!(remaining.len(), 0);
     }
 }

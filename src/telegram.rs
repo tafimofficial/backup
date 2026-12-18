@@ -123,6 +123,24 @@ pub struct RemoteReceiptScan {
     pub receipts: Vec<serde_json::Value>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ManifestScanEntry {
+    pub msg_id: i32,
+    pub name: String,
+    pub size: u64,
+    pub loose_key: String,
+    pub kind: String,
+    pub mime: String,
+    pub date: i64,
+}
+
+#[derive(Clone, Debug)]
+pub struct ChannelManifestScan {
+    pub newest_msg_id: i32,
+    pub scanned_messages: usize,
+    pub entries: Vec<ManifestScanEntry>,
+}
+
 pub struct TelegramManager {
     config: Arc<ConfigStore>,
     pub session: Arc<FileSession>,
@@ -996,7 +1014,7 @@ impl TelegramManager {
             if let Some(Media::Document(doc)) = msg.media() {
                 let fname = doc.name().unwrap_or("");
                 let sz = doc.size().unwrap_or(0);
-                if fname.ends_with(".tvbackup.json") && sz > 0 && sz <= 512 * 1024 {
+                if fname.ends_with(".tvbackup.json") && sz > 0 && sz <= 64 * 1024 * 1024 {
                     let tmp = temp_dir.join(format!("tvrcpt_{peer_id}_{mid}.json"));
                     if client.download_media(&doc, &tmp).await.is_ok() {
                         if let Ok(bytes) = tokio::fs::read(&tmp).await {
@@ -1015,6 +1033,97 @@ impl TelegramManager {
             scanned_messages,
             receipts,
         })
+    }
+
+    /// Scans an entire channel/chat history once and catalogs all uploaded photos, videos, audio,
+    /// and documents into compact manifest entries so existing uploads never duplicate later.
+    pub async fn scan_all_channel_entries_for_manifest<F>(
+        &self,
+        peer_id: i64,
+        mut on_progress: F,
+    ) -> Result<ChannelManifestScan, String>
+    where
+        F: FnMut(usize, usize),
+    {
+        let client = self.get_client().await?;
+        let pref = self.resolve_peer_ref(peer_id).await?;
+        let mut iter = client.iter_messages(pref);
+        let max_scan = 250_000usize;
+        let mut newest_msg_id = 0i32;
+        let mut scanned_messages = 0usize;
+        let mut entries = Vec::new();
+
+        while scanned_messages < max_scan {
+            let msg_opt = iter
+                .next()
+                .await
+                .map_err(|e| format!("Failed scanning channel history: {e}"))?;
+            let Some(msg) = msg_opt else {
+                break;
+            };
+            let mid = msg.id();
+            if newest_msg_id < mid {
+                newest_msg_id = mid;
+            }
+            scanned_messages += 1;
+
+            if let Some(item) = classify_message_media(peer_id, &msg) {
+                if !item.file_name.ends_with(".tvbackup.json") {
+                    let loose = if item.size > 0 && item.source_kind != "photo" {
+                        format!("{}:{}", item.size, item.file_name.trim().to_ascii_lowercase())
+                    } else {
+                        String::new()
+                    };
+                    entries.push(ManifestScanEntry {
+                        msg_id: mid,
+                        name: item.file_name,
+                        size: item.size,
+                        loose_key: loose,
+                        kind: item.kind,
+                        mime: item.mime_type,
+                        date: item.date,
+                    });
+                }
+            }
+
+            if scanned_messages % 400 == 0 {
+                on_progress(scanned_messages, entries.len());
+            }
+            if scanned_messages % 1000 == 0 {
+                tokio::time::sleep(Duration::from_millis(45)).await;
+            }
+        }
+        on_progress(scanned_messages, entries.len());
+
+        Ok(ChannelManifestScan {
+            newest_msg_id,
+            scanned_messages,
+            entries,
+        })
+    }
+
+    pub async fn resolve_chat_target_id(&self, raw: &str) -> Result<i64, String> {
+        let trimmed = raw.trim();
+        if let Ok(id) = trimmed.parse::<i64>() {
+            return Ok(id);
+        }
+        let clean = trimmed.trim_start_matches('@').to_ascii_lowercase();
+        if clean.is_empty() {
+            return Err("Empty channel identifier".to_string());
+        }
+        let dialogs = self.list_dialogs(false).await?;
+        if let Some(d) = dialogs
+            .into_iter()
+            .find(|d| !d.username.is_empty() && d.username.to_ascii_lowercase() == clean)
+        {
+            return Ok(d.id);
+        }
+        let dialogs2 = self.list_dialogs(true).await?;
+        dialogs2
+            .into_iter()
+            .find(|d| !d.username.is_empty() && d.username.to_ascii_lowercase() == clean)
+            .map(|d| d.id)
+            .ok_or_else(|| format!("Channel {trimmed} not found in account dialogs"))
     }
 }
 

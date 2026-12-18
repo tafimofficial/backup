@@ -47,7 +47,7 @@ const PAYLOAD_DEFLATE: &[u8] = include_bytes!("../../target/release/televault_de
 const ICON_BYTES: &[u8] = include_bytes!("../../target/release/televault.ico");
 
 const APP_NAME: &str = "TeleVault Cloud";
-const APP_VERSION: &str = "1.3.0";
+const APP_VERSION: &str = "1.3.1";
 const APP_PUBLISHER: &str = "TeleVault";
 const UNINSTALL_REG_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\TeleVault";
 const RUN_REG_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -741,7 +741,7 @@ fn main() {
         let x = ((sx - w) / 2).max(20);
         let y = ((sy - h) / 2).max(20);
 
-        let title = to_wide(if is_un { "Uninstall TeleVault Cloud" } else { "TeleVault Cloud Setup v1.3.0" });
+        let title = to_wide(if is_un { "Uninstall TeleVault Cloud" } else { "TeleVault Cloud Setup v1.3.1" });
         let hwnd = CreateWindowExW(
             Default::default(),
             PCWSTR(cls_name.as_ptr()),

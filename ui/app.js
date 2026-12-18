@@ -1314,9 +1314,13 @@
       el("topbar-sync-badge").classList.toggle("hidden", !b.running);
       var statusMsg = b.last_error || ((b.pending_count > 0) ? (b.pending_count + " file(s) remaining to upload") : "All selected folders backed up");
       if (b.running) {
-        var totalInRun = b.queue_total || b.pending_count || 0;
-        var posInRun = Math.min((b.queue_done_in_run || 0) + 1, Math.max(totalInRun, 1));
-        statusMsg = "Uploading " + posInRun + " / " + totalInRun + " (" + (b.pending_count || 0) + " left): " + (b.current_file || "");
+        if ((b.queue_total || 0) > 0) {
+          var totalInRun = b.queue_total;
+          var posInRun = Math.min((b.queue_done_in_run || 0) + 1, Math.max(totalInRun, 1));
+          statusMsg = "Uploading " + posInRun + " / " + totalInRun + " (" + (b.pending_count || 0) + " left): " + (b.current_file || "");
+        } else {
+          statusMsg = b.state_label || "Scanning...";
+        }
       }
       el("backup-current-file").textContent = statusMsg;
       var recEl = el("set-local-record-info");
@@ -1907,6 +1911,17 @@
         .then(function (d) {
           showToast("Cloud sync complete: " + (d.imported || 0) + " new file(s) synced (" + (d.scanned || 0) + " msgs checked)", "ok");
           refreshBackupStatus(false);
+        })
+        .catch(function (err) { showToast(err.message, "err"); });
+    };
+  }
+
+  if (el("btn-build-channel-json")) {
+    el("btn-build-channel-json").onclick = function () {
+      showToast("Scanning all images, videos, docs & files in selected channel...", "");
+      api("/api/backup/build_manifest", { method: "POST" })
+        .then(function () {
+          refreshBackupStatus(true);
         })
         .catch(function (err) { showToast(err.message, "err"); });
     };

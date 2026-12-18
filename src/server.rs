@@ -74,6 +74,7 @@ pub async fn start_local_server(state: AppState) -> Result<u16, String> {
         .route("/api/backup/status", get(api_backup_status))
         .route("/api/backup/folders", get(api_backup_folders))
         .route("/api/backup/sync_cloud", post(api_backup_sync_cloud))
+        .route("/api/backup/build_manifest", post(api_backup_build_manifest))
         .route("/api/backup/scan", post(api_backup_scan))
         .route("/api/backup/retry", post(api_backup_retry))
         .route("/api/backup/export", post(api_backup_export))
@@ -851,6 +852,24 @@ async fn api_backup_sync_cloud(
         .into_response(),
         Err(e) => err_json(StatusCode::BAD_GATEWAY, e),
     }
+}
+
+async fn api_backup_build_manifest(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if !check_auth(&st, &headers, q.token.as_deref()) {
+        return unauth_json();
+    }
+    let backup = Arc::clone(&st.backup);
+    tokio::spawn(async move {
+        if let Err(err) = backup.build_and_upload_channel_manifest().await {
+            backup
+                .sync_log_warn(format!("Channel manifest build error: {err}"));
+        }
+    });
+    Json(serde_json::json!({ "ok": true, "started": true })).into_response()
 }
 
 async fn api_backup_scan(
@@ -1815,9 +1834,13 @@ async fn api_cleaner_analyze(
     if !check_auth(&st, &headers, q.token.as_deref()) {
         return unauth_json();
     }
-    let (uploaded_keys, uploaded_hashes) = {
+    let (uploaded_keys, uploaded_hashes, uploaded_loose_keys) = {
         let st_r = st.config.backup_state.read().unwrap();
-        (st_r.uploaded_keys.clone(), st_r.uploaded_hashes.clone())
+        (
+            st_r.uploaded_keys.clone(),
+            st_r.uploaded_hashes.clone(),
+            st_r.uploaded_loose_keys.clone(),
+        )
     };
     let (cache_bytes, cache_count) = st.thumb.cache_stats();
 
@@ -1835,6 +1858,8 @@ async fn api_cleaner_analyze(
                 let path = c.get("path").and_then(|v| v.as_str()).unwrap_or("");
                 let key = crate::backup::dedup_key(name, size, mtime);
                 let is_matched = uploaded_keys.contains(&key)
+                    || (!uploaded_loose_keys.is_empty()
+                        && uploaded_loose_keys.contains(&crate::backup::loose_key(name, size)))
                     || (!uploaded_hashes.is_empty()
                         && !path.is_empty()
                         && crate::backup::compute_quick_hash(std::path::Path::new(path), size)
