@@ -1,4 +1,13 @@
 (function () {
+  if (!Promise.prototype.finally) {
+    Promise.prototype.finally = function (cb) {
+      var P = this.constructor;
+      return this.then(
+        function (v) { return P.resolve(cb()).then(function () { return v; }); },
+        function (r) { return P.resolve(cb()).then(function () { throw r; }); }
+      );
+    };
+  }
   var TOKEN = window.__VAULT_TOKEN__ || "";
   var state = {
     tab: "channels",
@@ -38,6 +47,22 @@
   function applyTheme(t) {
     document.body.setAttribute("data-theme", t || "dark");
   }
+
+  function syncDesktopUiClass(forceDesktop) {
+    var uaMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "");
+    var useDesktop = !!forceDesktop || (!uaMobile && window.innerWidth >= 840);
+    document.body.classList.toggle("desktop-ui", useDesktop);
+    if (useDesktop) {
+      var subTabFiles = document.querySelector('#drive-subtabs [data-sub="files"]');
+      if (subTabFiles) subTabFiles.textContent = "PC Explorer";
+      var lbSave = el("lb-save");
+      if (lbSave) lbSave.textContent = "Save to PC";
+      var offBtn = el("btn-open-local-offline");
+      if (offBtn) offBtn.textContent = "Open PC File Explorer & Cleaner (Offline)";
+    }
+  }
+  syncDesktopUiClass(false);
+  window.addEventListener("resize", function () { syncDesktopUiClass(state.isDesktop); });
 
   function apiUpload(url, formData) {
     return fetch(url, {
@@ -152,6 +177,7 @@
         el("btn-logout").className = "btn danger sm";
       }
       loadDialogs(false);
+      syncTopbarHeader(state.tab || "channels");
       refreshBackupStatus();
       if (!window.__backupPoller) {
         window.__backupPoller = setInterval(function () {
@@ -326,17 +352,29 @@
   };
 
   // ---- TABS ----
+  var TAB_TITLES = {
+    channels: "Channels & Groups",
+    media: "Media Timeline",
+    drive: "Cloud Drive & Files",
+    backup: "Auto Backup",
+    settings: "Settings & APIs"
+  };
+  var TAB_SUBTITLES = {
+    channels: "Select a channel for Auto-Backup, Drive linking, or Media browsing",
+    media: "Photos, Videos, Audio, Documents & On-Device Face Grouping",
+    drive: "Cloud Folders, AES-256 Private Vault & Local Explorer",
+    backup: "24/7 Engine, Folder Selection & Cross-Device Cloud JSON Receipts",
+    settings: "Credentials, Dual-Bot Router, LocalSend LAN & 2 GB Cache"
+  };
+  function syncTopbarHeader(t) {
+    el("topbar-title").textContent = TAB_TITLES[t] || "TeleVault";
+    if (el("topbar-subtitle")) el("topbar-subtitle").textContent = TAB_SUBTITLES[t] || "";
+  }
+
   function switchTab(tab) {
     state.tab = tab;
     var tabs = ["channels", "media", "drive", "backup", "settings"];
-    var titles = {
-      channels: "Channels & Groups",
-      media: "Media Timeline",
-      drive: "Cloud Drive & Files",
-      backup: "Auto Backup",
-      settings: "Settings & APIs"
-    };
-    el("topbar-title").textContent = titles[tab] || "TeleVault";
+    syncTopbarHeader(tab);
     tabs.forEach(function (t) {
       el("tab-" + t).classList.toggle("hidden", t !== tab);
     });
@@ -387,6 +425,50 @@
     });
   }
 
+  function inspectDialog(d) {
+    if (!d) return;
+    state.inspectedDialogId = d.id;
+    var emptyEl = el("inspector-empty");
+    var bodyEl = el("inspector-body");
+    if (!emptyEl || !bodyEl) return;
+    emptyEl.classList.add("hidden");
+    bodyEl.classList.remove("hidden");
+    var isTarget = state.settings && state.settings.backup_chat_id === d.id;
+
+    var av = el("insp-avatar");
+    av.style.background = avatarColor(d.id);
+    av.textContent = initials(d.title);
+    el("insp-title").textContent = d.title || "Channel";
+
+    var subHtml = '<span class="badge ' + (d.kind === "channel" ? "info" : (d.kind === "saved" ? "ok" : "")) + '">' + d.kind + '</span>';
+    if (d.username) subHtml += '<span>@' + escapeHtml(d.username) + '</span>';
+    if (isTarget) subHtml += '<span class="badge ok">Backup Target</span>';
+    el("insp-sub").innerHTML = subHtml;
+    el("insp-peer-id").textContent = String(d.id);
+
+    el("btn-insp-copy-id").onclick = function () {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(String(d.id)).then(function () {
+          showToast("Copied ID: " + d.id, "ok");
+        });
+      } else {
+        showToast("Peer ID: " + d.id, "");
+      }
+    };
+    el("btn-insp-use-backup").textContent = isTarget ? "Current Backup Target ✓" : "Set as Auto-Backup Target";
+    el("btn-insp-use-backup").className = isTarget ? "btn primary full" : "btn primary full";
+    el("btn-insp-use-backup").onclick = function () { setBackupChannel(d); };
+    el("btn-insp-open-media").onclick = function () { openChannelMedia(d.id, d.title); };
+    el("btn-insp-link-drive").onclick = function () {
+      api("/api/drive/folder/link", {
+        method: "POST",
+        json: { peer_id: d.id, name: d.title, color: avatarColor(d.id) }
+      }).then(function () {
+        showToast("Linked to Cloud Drive!", "ok");
+      }).catch(function (err) { showToast(err.message, "err"); });
+    };
+  }
+
   function renderDialogs() {
     var q = (state.chatSearch || "").toLowerCase();
     var kind = state.chatKindFilter;
@@ -403,10 +485,24 @@
       return;
     }
 
+    var activeInsp = null;
+    list.forEach(function (d) {
+      if (state.inspectedDialogId === d.id) activeInsp = d;
+    });
+    if (!activeInsp) {
+      var targetId = state.settings && state.settings.backup_chat_id;
+      activeInsp = list.filter(function (d) { return d.id === targetId; })[0] || list[0];
+    }
+    inspectDialog(activeInsp);
+
     list.forEach(function (d) {
       var card = document.createElement("div");
-      card.className = "chat-card";
       var isTarget = state.settings && state.settings.backup_chat_id === d.id;
+      var isSelected = activeInsp && activeInsp.id === d.id;
+      card.className = "chat-card" + (isSelected ? " selected" : "");
+
+      var head = document.createElement("div");
+      head.className = "chat-card-head";
 
       var av = document.createElement("div");
       av.className = "avatar";
@@ -422,8 +518,11 @@
       if (isTarget) subHtml += '<span class="badge ok">Backup Target</span>';
       info.querySelector(".chat-sub").innerHTML = subHtml;
 
+      head.appendChild(av);
+      head.appendChild(info);
+
       var actWrap = document.createElement("div");
-      actWrap.className = "btn-row";
+      actWrap.className = "chat-card-actions";
       if (d.kind === "channel" || d.kind === "group" || d.kind === "saved") {
         var bkBtn = document.createElement("button");
         bkBtn.className = isTarget ? "btn sm primary" : "btn sm ghost";
@@ -450,14 +549,25 @@
       var act = document.createElement("button");
       act.className = "btn sm ghost";
       act.textContent = "Media";
-      card.onclick = function () {
+      act.onclick = function (e) {
+        e.stopPropagation();
         openChannelMedia(d.id, d.title);
+      };
+      card.onclick = function () {
+        if (document.body.classList.contains("desktop-ui")) {
+          state.inspectedDialogId = d.id;
+          var cards = container.querySelectorAll(".chat-card");
+          for (var c = 0; c < cards.length; c++) cards[c].classList.remove("selected");
+          card.classList.add("selected");
+          inspectDialog(d);
+        } else {
+          openChannelMedia(d.id, d.title);
+        }
       };
 
       actWrap.appendChild(linkBtn);
       actWrap.appendChild(act);
-      card.appendChild(av);
-      card.appendChild(info);
+      card.appendChild(head);
       card.appendChild(actWrap);
       container.appendChild(card);
     });
@@ -1170,6 +1280,7 @@
     api("/api/device/status").then(function (dd) {
       var dev = dd.device || {};
       state.isDesktop = !!dev.is_desktop;
+      syncDesktopUiClass(state.isDesktop);
       el("perm-warning").classList.toggle("hidden", !!dev.has_media);
       var batBtn = el("btn-set-battery");
       if (batBtn) batBtn.classList.toggle("hidden", !!dev.is_desktop);
@@ -1183,11 +1294,25 @@
       el("bk-stat-pending").textContent = b.pending_count || 0;
       el("bk-stat-bytes").textContent = fmtBytes(b.total_uploaded_bytes || 0);
       el("bk-stat-failed").textContent = b.failed_count || 0;
+      if (el("bk-stat-cloud-json")) {
+        el("bk-stat-cloud-json").textContent = (b.remote_receipts_count || 0) + " • " + (b.failed_count || 0);
+      }
+      if (el("topbar-cloud-pill")) {
+        var rCnt = b.remote_receipts_count || 0;
+        el("topbar-cloud-pill").textContent = rCnt + " Cloud JSON" + (rCnt === 1 ? "" : "s");
+        el("topbar-cloud-pill").classList.toggle("hidden", !(rCnt > 0 || b.remote_syncing));
+      }
+      if (el("sb-sync-pill")) {
+        el("sb-sync-pill").textContent = b.remote_syncing ? "Cloud Sync" : (b.running ? "Uploading" : (b.enabled ? "Active" : "Paused"));
+        el("sb-sync-pill").className = "badge " + (b.running || b.remote_syncing ? "info" : (b.enabled ? "ok" : ""));
+        el("sb-target-label").textContent = b.target_chat_title || "No backup channel";
+        el("sb-counts-label").textContent = (b.total_uploaded_count || 0) + " up • " + (b.pending_count || 0) + " left";
+      }
       el("btn-backup-retry").classList.toggle("hidden", !(b.failed_count > 0));
       el("backup-state-pill").textContent = b.state_label || "Idle";
       el("backup-state-pill").className = "badge " + (b.running ? "info" : (b.last_error ? "err" : (b.enabled ? "ok" : "")));
       el("topbar-sync-badge").classList.toggle("hidden", !b.running);
-      var statusMsg = b.last_error || ((b.pending_count > 0) ? (b.pending_count + " photos/videos remaining to upload") : "All gallery photos & videos backed up");
+      var statusMsg = b.last_error || ((b.pending_count > 0) ? (b.pending_count + " file(s) remaining to upload") : "All selected folders backed up");
       if (b.running) {
         var totalInRun = b.queue_total || b.pending_count || 0;
         var posInRun = Math.min((b.queue_done_in_run || 0) + 1, Math.max(totalInRun, 1));
@@ -1196,7 +1321,7 @@
       el("backup-current-file").textContent = statusMsg;
       var recEl = el("set-local-record-info");
       if (recEl) {
-        recEl.textContent = "Local Record: " + (b.total_uploaded_count || 0) + " uploaded files saved on this phone";
+        recEl.textContent = "Local Record: " + (b.total_uploaded_count || 0) + " uploaded files saved on this " + (state.isDesktop ? "PC" : "phone");
       }
 
       if (!pollOnly && state.settings) {
@@ -1204,6 +1329,9 @@
         el("bk-videos").checked = !!state.settings.backup_videos;
         el("bk-audio").checked = !!state.settings.backup_audio;
         el("bk-docs").checked = !!state.settings.backup_docs;
+        if (el("bk-json-receipts")) {
+          el("bk-json-receipts").checked = state.settings.upload_json_receipts !== false;
+        }
         el("bk-auto-split").checked = !!state.settings.auto_split_backup;
         el("bk-split-mb").value = state.settings.split_threshold_mb || 1900;
         el("bk-upload-network").value = state.settings.upload_network || (state.settings.backup_wifi_only ? "wifi_only" : "wifi_and_mobile");
@@ -1752,6 +1880,9 @@
     state.settings.backup_videos = el("bk-videos").checked;
     state.settings.backup_audio = el("bk-audio").checked;
     state.settings.backup_docs = el("bk-docs").checked;
+    if (el("bk-json-receipts")) {
+      state.settings.upload_json_receipts = !!el("bk-json-receipts").checked;
+    }
     state.settings.auto_split_backup = el("bk-auto-split").checked;
     state.settings.split_threshold_mb = Math.max(5, parseInt(el("bk-split-mb").value, 10) || 1900);
     state.settings.upload_network = el("bk-upload-network").value || "wifi_and_mobile";
@@ -1767,6 +1898,19 @@
       refreshBackupStatus(false);
     });
   };
+
+  if (el("btn-sync-cloud-json")) {
+    el("btn-sync-cloud-json").onclick = function (e) {
+      var full = !!(e && e.shiftKey);
+      showToast("Scanning Telegram for .tvbackup.json receipts...", "");
+      api("/api/backup/sync_cloud", { method: "POST", json: { force_full: full } })
+        .then(function (d) {
+          showToast("Cloud sync complete: " + (d.imported || 0) + " new file(s) synced (" + (d.scanned || 0) + " msgs checked)", "ok");
+          refreshBackupStatus(false);
+        })
+        .catch(function (err) { showToast(err.message, "err"); });
+    };
+  }
 
   el("btn-backup-now").onclick = function () {
     var prep = Promise.resolve();

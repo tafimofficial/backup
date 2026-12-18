@@ -22,15 +22,46 @@
   <!-- AUTH / LOGIN SCREEN -->
   <div id="auth-screen" class="screen hidden">
     <div class="auth-wrap">
-      <div class="brand-header">
-        <div class="brand-logo">
-          <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 5L2 12.5l7 1.5M21 5l-2.5 15L9 14m12-9L9 14m0 0v5l3.5-3"/></svg>
+      <div class="desktop-auth-hero">
+        <div class="brand-header" style="margin-bottom:20px;">
+          <div class="brand-logo" style="width:58px;height:58px;border-radius:18px;">
+            <svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 5L2 12.5l7 1.5M21 5l-2.5 15L9 14m12-9L9 14m0 0v5l3.5-3"/></svg>
+          </div>
+          <div>
+            <div class="badge info" style="margin-bottom:4px;display:inline-block;">Windows Workstation</div>
+            <h1 style="font-size:26px;">TeleVault Cloud</h1>
+            <p class="muted">Pure-Rust Private Cloud Drive, Vault &amp; Cross-Device Backup</p>
+          </div>
         </div>
-        <div>
-          <h1>TeleVault</h1>
-          <p class="muted">Rust MTProto Media Vault &amp; Auto-Backup</p>
+        <div class="desktop-hero-features">
+          <div class="hero-feat-card">
+            <strong>Recursive Folder Drag &amp; Drop</strong>
+            <span class="muted small">Drop whole folders or multiple files anywhere to keep directory trees</span>
+          </div>
+          <div class="hero-feat-card">
+            <strong>Per-File Cloud JSON Receipts</strong>
+            <span class="muted small">Every upload writes a matching .tvbackup.json for instant cross-device resume</span>
+          </div>
+          <div class="hero-feat-card">
+            <strong>AES-256-GCM Private Vault</strong>
+            <span class="muted small">Client-side zero-knowledge encryption + auto split for large files</span>
+          </div>
+          <div class="hero-feat-card">
+            <strong>PC Folder Include / Exclude</strong>
+            <span class="muted small">Pick exact Windows Libraries or custom drives like D:\Photos</span>
+          </div>
         </div>
       </div>
+      <div class="auth-form-col">
+        <div class="brand-header mobile-only-brand">
+          <div class="brand-logo">
+            <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 5L2 12.5l7 1.5M21 5l-2.5 15L9 14m12-9L9 14m0 0v5l3.5-3"/></svg>
+          </div>
+          <div>
+            <h1>TeleVault</h1>
+            <p class="muted">Rust MTProto Media Vault &amp; Auto-Backup</p>
+          </div>
+        </div>
 
       <div class="card">
         <div class="step-pills">
@@ -105,6 +136,7 @@
       <button id="btn-open-local-offline" class="btn ghost full" style="margin-top:8px;">
         Open Phone File Manager &amp; Cleaner (Offline)
       </button>
+      </div>
     </div>
   </div>
 
@@ -113,9 +145,13 @@
     <header class="topbar">
       <div class="topbar-left">
         <div class="topbar-dot"></div>
-        <span id="topbar-title">Channels</span>
+        <div>
+          <span id="topbar-title">Channels</span>
+          <div id="topbar-subtitle" class="muted small desktop-only-inline"></div>
+        </div>
       </div>
       <div class="topbar-actions">
+        <span id="topbar-cloud-pill" class="badge info desktop-only-inline hidden">0 Cloud JSONs</span>
         <span id="topbar-sync-badge" class="sync-pill hidden">Syncing</span>
         <button id="btn-cycle-theme" class="icon-btn" title="Switch Theme">◐</button>
         <button id="btn-topbar-refresh" class="icon-btn" title="Refresh">
@@ -127,16 +163,54 @@
     <main id="main-scroll" class="main-content">
       <!-- TAB 1: CHANNELS & GROUPS -->
       <section id="tab-channels" class="tab-panel">
-        <div class="search-bar">
-          <input id="chat-search" type="search" placeholder="Search channels, groups, saved...">
+        <div class="channels-workspace">
+          <div class="channels-list-pane">
+            <div class="search-bar">
+              <input id="chat-search" type="search" placeholder="Search channels, groups, saved...">
+            </div>
+            <div class="chip-row" id="chat-type-chips">
+              <button class="chip active" data-kind="all">All</button>
+              <button class="chip" data-kind="channel">Channels</button>
+              <button class="chip" data-kind="group">Groups</button>
+              <button class="chip" data-kind="saved">Saved</button>
+            </div>
+            <div id="dialogs-list" class="list-stack"></div>
+          </div>
+          <aside id="desktop-channel-inspector" class="desktop-inspector-pane">
+            <div class="card inspector-card">
+              <div class="muted small" style="margin-bottom:8px;">CHANNEL WORKSPACE</div>
+              <div id="inspector-empty" class="muted small" style="padding:20px 0;">
+                Select any channel, group, or Saved Messages on the left to inspect its Peer ID, set it as your Auto-Backup Target, link to Cloud Drive, or browse its Media Gallery.
+              </div>
+              <div id="inspector-body" class="hidden">
+                <div class="row-between" style="gap:12px;align-items:flex-start;margin-bottom:14px;">
+                  <div style="display:flex;align-items:center;gap:12px;min-width:0;flex:1;">
+                    <div id="insp-avatar" class="avatar" style="width:52px;height:52px;font-size:18px;border-radius:14px;">TV</div>
+                    <div style="min-width:0;flex:1;">
+                      <h2 id="insp-title" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Channel</h2>
+                      <div id="insp-sub" class="chat-sub" style="margin-top:4px;flex-wrap:wrap;"></div>
+                    </div>
+                  </div>
+                </div>
+                <div class="inspector-meta-box">
+                  <div class="row-between">
+                    <span class="muted small">Telegram Peer ID</span>
+                    <button type="button" id="btn-insp-copy-id" class="icon-btn-sm">Copy ID</button>
+                  </div>
+                  <strong id="insp-peer-id" style="font-family:monospace;font-size:13px;">—</strong>
+                </div>
+                <div class="inspector-actions">
+                  <button type="button" id="btn-insp-use-backup" class="btn primary full">Set as Auto-Backup Target</button>
+                  <button type="button" id="btn-insp-open-media" class="btn ghost full">Open Media &amp; Files Gallery →</button>
+                  <button type="button" id="btn-insp-link-drive" class="btn ghost full">Link as Cloud Drive Folder</button>
+                </div>
+                <div class="inspector-tip muted small">
+                  Every backed-up file uploads a companion <code>.tvbackup.json</code> receipt so logging into your account on any PC or Android phone automatically tracks uploaded files and resumes only remaining ones.
+                </div>
+              </div>
+            </div>
+          </aside>
         </div>
-        <div class="chip-row" id="chat-type-chips">
-          <button class="chip active" data-kind="all">All</button>
-          <button class="chip" data-kind="channel">Channels</button>
-          <button class="chip" data-kind="group">Groups</button>
-          <button class="chip" data-kind="saved">Saved</button>
-        </div>
-        <div id="dialogs-list" class="list-stack"></div>
       </section>
 
       <!-- TAB 2: MEDIA GALLERY -->
@@ -346,147 +420,169 @@
           <button id="btn-grant-perms" class="btn primary sm">Grant</button>
         </div>
 
-        <div class="card hero-backup">
-          <div class="row-between">
-            <div>
-              <span id="backup-state-pill" class="badge ok">Idle</span>
-              <h2 style="margin-top:6px;">Auto Backup</h2>
-              <p id="backup-current-file" class="muted small">Monitors phone images &amp; videos</p>
-            </div>
-            <label class="switch">
-              <input id="bk-enabled" type="checkbox">
-              <span class="slider"></span>
-            </label>
-          </div>
-
-          <div id="bk-mtproto-target" class="target-row">
-            <div>
-              <span class="muted small">Backup Channel</span>
-              <div id="bk-target-name" class="target-name">Not selected</div>
-            </div>
-            <button id="btn-pick-backup-chat" class="btn sm ghost">Choose</button>
-          </div>
-
-          <div class="bot-quick-box">
-            <label class="field">
-              <span>Upload Method</span>
-              <select id="bk-provider">
-                <option value="mtproto">Telegram Account (MTProto)</option>
-                <option value="bot_api">Bot Token + Channel ID (Local / Bot API)</option>
-                <option value="custom_api">Custom HTTP Upload API</option>
-              </select>
-            </label>
-
-            <div id="bk-bot-fields" class="hidden">
-              <label class="field">
-                <span>Private Channel ID (-100... or @channel)</span>
-                <input id="bk-bot-chat" type="text" placeholder="-1001234567890 or @mychannel">
-              </label>
-              <label class="field">
-                <span>Bot Routing Mode (2 Bots in Channel)</span>
-                <select id="bk-route-mode">
-                  <option value="auto">Auto (Local Server if online, else Cloud Bot #2)</option>
-                  <option value="local_only">Local Bot API Only (Bot #1)</option>
-                  <option value="cloud_only">Cloud Bot Only (Bot #2 • No Local Server)</option>
-                </select>
-              </label>
-              <label class="field">
-                <span>Bot #1 Token (Local Bot API • up to 2GB)</span>
-                <div class="input-with-btn">
-                  <input id="bk-bot-token" type="password" placeholder="Local Server Bot Token">
-                  <button type="button" class="icon-btn-sm toggle-secret" data-target="bk-bot-token">Show</button>
+          <div class="backup-workspace-grid">
+            <div class="backup-col-left">
+              <div class="card hero-backup">
+                <div class="row-between">
+                  <div>
+                    <span id="backup-state-pill" class="badge ok">Idle</span>
+                    <h2 style="margin-top:6px;">Auto Backup</h2>
+                    <p id="backup-current-file" class="muted small">Monitors device photos &amp; videos</p>
+                  </div>
+                  <label class="switch">
+                    <input id="bk-enabled" type="checkbox">
+                    <span class="slider"></span>
+                  </label>
                 </div>
-              </label>
-              <label class="field">
-                <span>Local Bot API Server URL</span>
-                <div class="input-with-btn">
-                  <input id="bk-bot-url" type="url" placeholder="http://192.168.0.148:8081">
-                  <button type="button" id="btn-bk-detect-bot" class="icon-btn-sm">Auto-Detect</button>
+
+                <div id="bk-mtproto-target" class="target-row">
+                  <div>
+                    <span class="muted small">Backup Channel</span>
+                    <div id="bk-target-name" class="target-name">Not selected</div>
+                  </div>
+                  <button id="btn-pick-backup-chat" class="btn sm ghost">Choose</button>
                 </div>
-              </label>
-              <div id="bk-bot-discovered" class="chip-row hidden"></div>
-              <label class="field">
-                <span>Bot #2 Token (Cloud Direct • No Local Server, &le;50MB)</span>
-                <div class="input-with-btn">
-                  <input id="bk-cloud-bot-token" type="password" placeholder="Direct Telegram Cloud Bot Token">
-                  <button type="button" class="icon-btn-sm toggle-secret" data-target="bk-cloud-bot-token">Show</button>
+
+                <div class="bot-quick-box">
+                  <label class="field">
+                    <span>Upload Method</span>
+                    <select id="bk-provider">
+                      <option value="mtproto">Telegram Account (MTProto)</option>
+                      <option value="bot_api">Bot Token + Channel ID (Local / Bot API)</option>
+                      <option value="custom_api">Custom HTTP Upload API</option>
+                    </select>
+                  </label>
+
+                  <div id="bk-bot-fields" class="hidden">
+                    <label class="field">
+                      <span>Private Channel ID (-100... or @channel)</span>
+                      <input id="bk-bot-chat" type="text" placeholder="-1001234567890 or @mychannel">
+                    </label>
+                    <label class="field">
+                      <span>Bot Routing Mode (2 Bots in Channel)</span>
+                      <select id="bk-route-mode">
+                        <option value="auto">Auto (Local Server if online, else Cloud Bot #2)</option>
+                        <option value="local_only">Local Bot API Only (Bot #1)</option>
+                        <option value="cloud_only">Cloud Bot Only (Bot #2 • No Local Server)</option>
+                      </select>
+                    </label>
+                    <label class="field">
+                      <span>Bot #1 Token (Local Bot API • up to 2GB)</span>
+                      <div class="input-with-btn">
+                        <input id="bk-bot-token" type="password" placeholder="Local Server Bot Token">
+                        <button type="button" class="icon-btn-sm toggle-secret" data-target="bk-bot-token">Show</button>
+                      </div>
+                    </label>
+                    <label class="field">
+                      <span>Local Bot API Server URL</span>
+                      <div class="input-with-btn">
+                        <input id="bk-bot-url" type="url" placeholder="http://192.168.0.148:8081">
+                        <button type="button" id="btn-bk-detect-bot" class="icon-btn-sm">Auto-Detect</button>
+                      </div>
+                    </label>
+                    <div id="bk-bot-discovered" class="chip-row hidden"></div>
+                    <label class="field">
+                      <span>Bot #2 Token (Cloud Direct • No Local Server, &le;50MB)</span>
+                      <div class="input-with-btn">
+                        <input id="bk-cloud-bot-token" type="password" placeholder="Direct Telegram Cloud Bot Token">
+                        <button type="button" class="icon-btn-sm toggle-secret" data-target="bk-cloud-bot-token">Show</button>
+                      </div>
+                    </label>
+                    <div class="btn-row" style="margin-bottom:6px;">
+                      <button type="button" id="btn-bk-test-bot" class="btn sm ghost flex1">Test Local #1</button>
+                      <button type="button" id="btn-bk-test-cloud" class="btn sm ghost flex1">Test Cloud #2</button>
+                    </div>
+                    <button type="button" id="btn-bk-save-bot" class="btn sm primary full">Save Dual-Bot &amp; Channel</button>
+                  </div>
                 </div>
-              </label>
-              <div class="btn-row" style="margin-bottom:6px;">
-                <button type="button" id="btn-bk-test-bot" class="btn sm ghost flex1">Test Local #1</button>
-                <button type="button" id="btn-bk-test-cloud" class="btn sm ghost flex1">Test Cloud #2</button>
+
+                <div class="stats-grid">
+                  <div class="stat-box">
+                    <span class="muted small">Uploaded</span>
+                    <strong id="bk-stat-count">0</strong>
+                  </div>
+                  <div class="stat-box">
+                    <span class="muted small">Remaining</span>
+                    <strong id="bk-stat-pending">0</strong>
+                  </div>
+                  <div class="stat-box">
+                    <span class="muted small">Total Data</span>
+                    <strong id="bk-stat-bytes">0 MB</strong>
+                  </div>
+                  <div class="stat-box">
+                    <span class="muted small">Cloud JSONs / Failed</span>
+                    <strong id="bk-stat-cloud-json">0 • 0</strong>
+                    <span id="bk-stat-failed" class="hidden">0</span>
+                  </div>
+                </div>
+
+                <div class="btn-row" style="margin-top:12px; flex-wrap:wrap;">
+                  <button id="btn-backup-now" class="btn primary flex1">Backup Now</button>
+                  <button id="btn-sync-cloud-json" type="button" class="btn ghost flex1">Sync Cloud JSONs</button>
+                  <button id="btn-backup-retry" class="btn ghost hidden">Retry Failed</button>
+                </div>
               </div>
-              <button type="button" id="btn-bk-save-bot" class="btn sm primary full">Save Dual-Bot &amp; Channel</button>
-            </div>
-          </div>
 
-          <div class="stats-grid">
-            <div class="stat-box">
-              <span class="muted small">Uploaded</span>
-              <strong id="bk-stat-count">0</strong>
+              <div class="card">
+                <h3>Recent Backup Activity</h3>
+                <div id="bk-recent-list" class="list-stack compact"></div>
+              </div>
             </div>
-            <div class="stat-box">
-              <span class="muted small">Remaining</span>
-              <strong id="bk-stat-pending">0</strong>
-            </div>
-            <div class="stat-box">
-              <span class="muted small">Total Data</span>
-              <strong id="bk-stat-bytes">0 MB</strong>
-            </div>
-            <div class="stat-box">
-              <span class="muted small">Failed</span>
-              <strong id="bk-stat-failed">0</strong>
-            </div>
-          </div>
 
-          <div class="btn-row" style="margin-top:12px;">
-            <button id="btn-backup-now" class="btn primary flex1">Backup Now</button>
-            <button id="btn-backup-retry" class="btn ghost hidden">Retry Failed</button>
-          </div>
-        </div>
-
-        <div class="card">
-          <h3>Backup Rules</h3>
-          <div class="toggle-row">
-            <span>Backup Photos (JPG, PNG, HEIC, WEBP)</span>
-            <label class="switch"><input id="bk-photos" type="checkbox"><span class="slider"></span></label>
-          </div>
-          <div class="toggle-row">
-            <span>Backup Videos (MP4, MOV, MKV)</span>
-            <label class="switch"><input id="bk-videos" type="checkbox"><span class="slider"></span></label>
-          </div>
-          <div class="toggle-row">
-            <span>Backup Music &amp; Audio (MP3, M4A, FLAC)</span>
-            <label class="switch"><input id="bk-audio" type="checkbox"><span class="slider"></span></label>
-          </div>
-          <div class="toggle-row">
-            <span>Backup Documents, APKs &amp; Archives</span>
-            <label class="switch"><input id="bk-docs" type="checkbox"><span class="slider"></span></label>
-          </div>
-          <button type="button" id="btn-bk-whole-phone" class="btn sm ghost full" style="margin:6px 0;">Enable Whole-Phone Backup (Photos+Videos+Audio+Docs)</button>
-          <div class="toggle-row">
-            <span>Auto-Split Files Larger Than Limit</span>
-            <label class="switch"><input id="bk-auto-split" type="checkbox"><span class="slider"></span></label>
-          </div>
-          <label class="field">
-            <span>Split Threshold (MB • 1900 for MTProto/Local, 45 for Cloud Bot)</span>
-            <input id="bk-split-mb" type="number" inputmode="numeric" value="1900">
-          </label>
-          <label class="field" style="margin-top:6px;">
-            <span>Upload Network</span>
-            <select id="bk-upload-network">
-              <option value="wifi_and_mobile">Wi-Fi + Mobile Data</option>
-              <option value="wifi_only">Wi-Fi Only</option>
-              <option value="mobile_only">Mobile Data Only</option>
-            </select>
-          </label>
-          <label class="field" style="margin-top:10px;">
-            <span>Upload Mode</span>
-            <select id="bk-upload-mode">
-              <option value="original">Original Quality (Uncompressed Document)</option>
-              <option value="media">Telegram Media (Compressed Photo / Streamable Video)</option>
-            </select>
-          </label>
+            <div class="backup-col-right">
+              <div class="card">
+                <h3>Backup Rules</h3>
+                <div class="bk-media-types-grid">
+                  <div class="toggle-row">
+                    <span>Backup Photos (JPG, PNG, HEIC, WEBP)</span>
+                    <label class="switch"><input id="bk-photos" type="checkbox"><span class="slider"></span></label>
+                  </div>
+                  <div class="toggle-row">
+                    <span>Backup Videos (MP4, MOV, MKV)</span>
+                    <label class="switch"><input id="bk-videos" type="checkbox"><span class="slider"></span></label>
+                  </div>
+                  <div class="toggle-row">
+                    <span>Backup Music &amp; Audio (MP3, M4A, FLAC)</span>
+                    <label class="switch"><input id="bk-audio" type="checkbox"><span class="slider"></span></label>
+                  </div>
+                  <div class="toggle-row">
+                    <span>Backup Documents, APKs &amp; Archives</span>
+                    <label class="switch"><input id="bk-docs" type="checkbox"><span class="slider"></span></label>
+                  </div>
+                </div>
+                <button type="button" id="btn-bk-whole-phone" class="btn sm ghost full" style="margin:6px 0;">Enable Whole-Device Backup (Photos+Videos+Audio+Docs)</button>
+                <div class="toggle-row">
+                  <div>
+                    <span>Upload JSON Receipt per File (.tvbackup.json)</span>
+                    <div class="muted small">Tracks uploads on Telegram so any new device resumes seamlessly</div>
+                  </div>
+                  <label class="switch"><input id="bk-json-receipts" type="checkbox" checked><span class="slider"></span></label>
+                </div>
+                <div class="toggle-row">
+                  <span>Auto-Split Files Larger Than Limit</span>
+                  <label class="switch"><input id="bk-auto-split" type="checkbox"><span class="slider"></span></label>
+                </div>
+                <label class="field">
+                  <span>Split Threshold (MB • 1900 for MTProto/Local, 45 for Cloud Bot)</span>
+                  <input id="bk-split-mb" type="number" inputmode="numeric" value="1900">
+                </label>
+                <div class="grid2" style="margin-top:6px;">
+                  <label class="field">
+                    <span>Upload Network</span>
+                    <select id="bk-upload-network">
+                      <option value="wifi_and_mobile">Wi-Fi + Mobile Data</option>
+                      <option value="wifi_only">Wi-Fi Only</option>
+                      <option value="mobile_only">Mobile Data Only</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Upload Mode</span>
+                    <select id="bk-upload-mode">
+                      <option value="original">Original Quality (Document)</option>
+                      <option value="media">Telegram Media (Compressed)</option>
+                    </select>
+                  </label>
+                </div>
           <div class="folder-picker-section">
             <div class="row-between" style="margin-bottom:8px;">
               <div>
@@ -525,16 +621,14 @@
             <div id="bk-folder-dirty-note" class="muted small hidden" style="color:var(--warn);margin-top:6px;">Folder selection changed — tap Apply Backup Settings below to save &amp; apply.</div>
           </div>
           <button id="btn-save-backup-rules" class="btn primary full sm" style="margin-top:12px;">Apply Backup Settings</button>
-        </div>
-
-        <div class="card">
-          <h3>Recent Backup Activity</h3>
-          <div id="bk-recent-list" class="list-stack compact"></div>
-        </div>
+              </div>
+            </div>
+          </div>
       </section>
 
       <!-- TAB 4: SETTINGS (API, LOCALSEND, CREDENTIALS) -->
       <section id="tab-settings" class="tab-panel hidden">
+        <div class="settings-bento-grid">
         <div class="card">
           <h3>Appearance &amp; Theme</h3>
           <label class="field" style="margin-bottom:0;">
@@ -751,7 +845,10 @@
           <pre id="logs-box" class="logs-box hidden"></pre>
         </div>
 
-        <button id="btn-save-settings" class="btn primary full lg-btn">Save All Settings</button>
+        </div>
+        <div class="settings-save-bar">
+          <button id="btn-save-settings" class="btn primary full lg-btn">Save All Settings</button>
+        </div>
       </section>
     </main>
 
@@ -761,9 +858,12 @@
         <div class="brand-logo" style="width:36px;height:36px;border-radius:10px;">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 5L2 12.5l7 1.5M21 5l-2.5 15L9 14m12-9L9 14m0 0v5l3.5-3"/></svg>
         </div>
-        <div>
-          <strong style="font-size:15px;">TeleVault</strong>
-          <div class="muted small">Cloud &amp; Backup</div>
+        <div style="min-width:0;flex:1;">
+          <div style="display:flex;align-items:center;gap:6px;">
+            <strong style="font-size:15px;">TeleVault</strong>
+            <span class="badge info">PC</span>
+          </div>
+          <div class="muted small">Cloud Workstation</div>
         </div>
       </div>
       <button class="nav-btn active" data-tab="channels">
@@ -786,6 +886,14 @@
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         <span>Settings</span>
       </button>
+      <div id="sidebar-sync-mini" class="sidebar-sync-mini hidden-mobile">
+        <div class="row-between" style="margin-bottom:4px;">
+          <span class="small muted">Sync Status</span>
+          <span id="sb-sync-pill" class="badge">Idle</span>
+        </div>
+        <div id="sb-target-label" class="small" style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">No backup channel</div>
+        <div id="sb-counts-label" class="muted small" style="margin-top:2px;">0 up • 0 left</div>
+      </div>
       <div class="desktop-drop-hint hidden-mobile">
         <strong>Drag &amp; Drop Ready</strong><br>
         Drop files or folders anywhere to upload

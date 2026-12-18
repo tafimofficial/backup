@@ -376,11 +376,31 @@ input:focus, select:focus {
 .chat-card {
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 10px 12px;
+  border-radius: 13px;
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  transition: border-color 0.15s, background 0.15s, transform 0.12s;
+}
+
+.chat-card-head {
   display: flex;
   align-items: center;
   gap: 11px;
+  min-width: 0;
+}
+
+.chat-card-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding-left: 53px;
+}
+
+.chat-card.selected {
+  border-color: var(--accent);
+  background: rgba(42, 171, 238, 0.08);
 }
 
 .avatar {
@@ -403,7 +423,23 @@ input:focus, select:focus {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.chat-sub { font-size: 12px; color: var(--muted); display: flex; gap: 6px; align-items: center; }
+.chat-sub {
+  font-size: 12px;
+  color: var(--muted);
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.chat-sub > span:not(.badge) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.chat-sub > .badge { flex-shrink: 0; }
 
 .badge {
   font-size: 10px;
@@ -1067,6 +1103,11 @@ input:focus, select:focus {
   padding-top: 12px;
 }
 
+.folder-picker-section .chip-row {
+  flex-wrap: wrap;
+  overflow-x: visible;
+}
+
 .folder-picker-list {
   display: flex;
   flex-direction: column;
@@ -1128,4 +1169,204 @@ input:focus, select:focus {
   background: rgba(244, 63, 94, 0.14);
   color: #fb7185;
   border-color: rgba(244, 63, 94, 0.45);
+}
+
+/* HIDE DESKTOP-ONLY WORKSPACE PANES BY DEFAULT ON MOBILE */
+.desktop-auth-hero,
+.desktop-inspector-pane,
+.desktop-only-inline,
+.sidebar-sync-mini {
+  display: none;
+}
+
+/* DISTINCT WINDOWS / DESKTOP WORKSTATION THEME */
+@media (min-width: 840px) {
+  body.desktop-ui {
+    background-image:
+      radial-gradient(circle at 12% 10%, rgba(42, 171, 238, 0.08), transparent 36%),
+      radial-gradient(circle at 90% 85%, rgba(99, 102, 241, 0.08), transparent 38%);
+  }
+
+  body.desktop-ui .desktop-auth-hero,
+  body.desktop-ui .desktop-inspector-pane {
+    display: block;
+  }
+
+  body.desktop-ui .desktop-only-inline {
+    display: inline-block;
+  }
+
+  body.desktop-ui .sidebar-sync-mini {
+    display: block;
+    margin-top: auto;
+    margin-bottom: 8px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    background: var(--surface2);
+    border: 1px solid var(--border);
+  }
+
+  body.desktop-ui .mobile-only-brand {
+    display: none;
+  }
+
+  body.desktop-ui .desktop-drop-hint {
+    margin-top: 0;
+  }
+
+  body.desktop-ui .auth-wrap {
+    max-width: 960px;
+    display: grid;
+    grid-template-columns: 1.15fr 0.85fr;
+    gap: 28px;
+    align-items: center;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 24px;
+    padding: 32px;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.24);
+  }
+
+  body.desktop-ui .desktop-hero-features {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+
+  body.desktop-ui .hero-feat-card {
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    border-radius: 13px;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  body.desktop-ui .app-shell {
+    grid-template-columns: 264px 1fr;
+    grid-template-rows: 62px 1fr;
+  }
+
+  body.desktop-ui .topbar {
+    height: 62px;
+    padding: 0 28px;
+  }
+
+  body.desktop-ui .main-content {
+    padding: 22px 28px 34px;
+  }
+
+  body.desktop-ui .tab-panel {
+    max-width: 1440px;
+    margin: 0 auto;
+  }
+
+  /* 2-Pane Channels Workstation */
+  body.desktop-ui .channels-workspace {
+    display: grid;
+    grid-template-columns: minmax(340px, 1.12fr) minmax(320px, 0.88fr);
+    gap: 20px;
+    align-items: start;
+  }
+
+  body.desktop-ui .desktop-inspector-pane {
+    position: sticky;
+    top: 4px;
+  }
+
+  body.desktop-ui .inspector-card {
+    padding: 20px;
+  }
+
+  body.desktop-ui .inspector-meta-box {
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 10px 12px;
+    margin-bottom: 14px;
+  }
+
+  body.desktop-ui .inspector-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+
+  body.desktop-ui .inspector-tip {
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: rgba(42, 171, 238, 0.08);
+    border: 1px solid rgba(42, 171, 238, 0.25);
+    line-height: 1.5;
+  }
+
+  body.desktop-ui .chat-card {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    cursor: pointer;
+  }
+
+  body.desktop-ui .chat-card-actions {
+    padding-left: 0;
+    flex-shrink: 0;
+    flex-wrap: nowrap;
+  }
+
+  /* Desktop Media Gallery */
+  body.desktop-ui .media-grid {
+    grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
+    gap: 12px;
+  }
+
+  body.desktop-ui .folder-grid {
+    grid-template-columns: repeat(auto-fill, minmax(228px, 1fr));
+    gap: 14px;
+  }
+
+  /* 2-Column Mission Control Backup Dashboard */
+  body.desktop-ui .backup-workspace-grid {
+    display: grid;
+    grid-template-columns: minmax(380px, 440px) minmax(420px, 1fr);
+    gap: 20px;
+    align-items: start;
+  }
+
+  body.desktop-ui .bk-media-types-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px 16px;
+  }
+
+  body.desktop-ui .folder-picker-list {
+    max-height: 360px;
+  }
+
+  /* 2-Column Settings Bento Grid */
+  body.desktop-ui .settings-bento-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+    align-items: start;
+  }
+
+  body.desktop-ui .settings-bento-grid > .card {
+    margin-bottom: 0;
+    height: 100%;
+  }
+
+  body.desktop-ui .settings-bento-grid > .card:last-child {
+    grid-column: 1 / -1;
+  }
+
+  body.desktop-ui .settings-save-bar {
+    margin-top: 16px;
+    position: sticky;
+    bottom: 8px;
+    z-index: 20;
+    background: var(--bg);
+    padding-top: 8px;
+  }
 }

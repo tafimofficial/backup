@@ -25,8 +25,10 @@
   - Full file browser (**Phone** `/sdcard` & `MediaStore` + optional All-Files Access; **Windows** `This PC` drives & libraries), rename, copy, move, delete, share / reveal in Explorer.
   - **Pure-Rust ZIP Support**: Inspect archive contents, extract safely, or ZIP selected files/folders.
   - **Storage Analyzer & Cleaner**: Category size breakdown bar, Large Files (`>20 MB`), Exact Duplicate Files finder, and **Free Up Space (Already Backed Up)** to safely reclaim local storage for verified uploaded items. Works offline without Telegram login.
-- **24/7 Auto-Backup + Dual-Bot Routing + Folder Selection (`Backup`)**:
+- **24/7 Auto-Backup + Per-File JSON Cloud Receipts + Folder Selection (`Backup`)**:
+  - **Per-File Cloud JSON Receipts (`*.tvbackup.json`) & Cross-Device Resume**: Every uploaded file (from Auto-Backup or Cloud Drive) creates and uploads a companion `.tvbackup.json` receipt (with exact `dedup_key` & content `quick_hash`). When you log into your Telegram account on another device (or reinstall) and pick your channel / tap **Sync Cloud JSONs**, TeleVault automatically reads all receipts and resumes ONLY the remaining files!
   - **Folder-Level Backup Control (`Include / Exclude`)**: Switch between **All Folders except Excluded** (auto-backup new folders while skipping toggled-off ones) and **Only Selected Folders**, with live folder item counts & sizes, search, quick **Exclude Screenshots** / **Include All** presets, and custom folder paths (`D:\MyPhotos\*` on Windows) or keyword rules.
+  - **Distinct Windows Desktop Workstation UI (`TeleVault-Setup-v1.3.0.exe`)**: Dedicated PC 2-column Auth Hero, 2-Pane **Channels + Peer Inspector**, 2-Column **Mission Control Backup Dashboard**, **2-Column Settings Bento Grid**, and Wide Desktop Gallery—visually tailored for Windows rather than a stretched phone UI.
   - **MTProto**, **Bot Token + Channel ID (Dual-Bot: Local Bot API Server up to 2 GB + Direct Cloud Bot #2 fallback)**, or **Custom HTTP API**.
   - **Live Remaining Count** (`Uploaded`, `Remaining`, `Total Data`, `Failed`), Whole-Phone Preset (Photos, Videos, Audio, Documents/APKs), Auto-Split option, Network filter (`Wi-Fi + Mobile Data`, `Wi-Fi Only`, `Mobile Data Only`), silent 5-minute Android `JobScheduler` + `BootReceiver` (zero notifications).
   - **Per-Device Local Record**: Uploaded history (`backup_state.json`) stays locally on each phone/PC across new app builds so already uploaded files never re-upload, plus one-tap **Export** (`Download/TeleVault/TeleVault_Backup_Record.json`) and **Restore**.
@@ -43,6 +45,7 @@
 | **Telegram Login** | Launch Screen | Enter **Phone Number** (e.g. `+8801XXXXXXXXX`) → OTP → 2FA (if enabled). Expand **Optional: Custom API ID / Hash** once if not baked into build (`my.telegram.org`). |
 | **1-Tap Backup Channel** | **Channels** Tab | Tap **`Use Backup`** on any channel/group/Saved Messages (changes to **`Target ✓`**). |
 | **Dual-Bot (2 Bots in Private Channel)** | **Backup** or **Settings** | Select **`Bot Token + Channel ID`**, enter Private Channel ID (`-100...`), **Bot #1 Token** (Local Server up to `2 GB`), tap **Auto-Detect** for Docker/LAN Server URL, and add **Bot #2 Token** (Cloud direct `<=49 MB`). Set Routing to **`Auto`**. |
+| **Cross-Device Cloud JSON Sync** | **Backup** Tab | Enabled by default (`Upload JSON Receipt per File`). On any new phone/PC after login, select your channel or tap **Sync Cloud JSONs** to skip already-uploaded files. |
 | **Folder Include / Exclude** | **Backup → Backup Rules** | Choose **All Folders except Excluded** or **Only Selected Folders**, toggle individual folders (`Camera`, `Screenshots`, `WhatsApp Images`, etc.), or add custom PC/Phone folder paths, then tap **Apply Backup Settings**. |
 | **Local Upload History Backup** | **Settings → Storage** | Tap **Export** to save `TeleVault_Backup_Record.json` in Downloads; tap **Restore** on a fresh install/device to avoid re-uploading. |
 | **Cross-Device Browser Portal** | **Settings → LocalSend & LAN** | Toggle **Cross-Device Web Portal** ON → open the shown `http://<ip>:8787/?key=...` URL on any PC/tablet on the same Wi-Fi. |
@@ -57,8 +60,8 @@
   - **`Use Backup` (`Target ✓`)**: চাপলেই চ্যানেলটি অটো-ব্যাকআপের টার্গেট হিসেবে সেট হয়ে যাবে।
   - **`+ Drive`**: চাপলে ওই চ্যানেল/গ্রুপটি **Cloud Drive**-এ ফোল্ডার হিসেবে লিংক হবে।
   - **`Media`**: চ্যানেলের সব ছবি, ভিডিও, অডিও ও ডকুমেন্ট হিসেবে পাঠানো মিডিয়া (`DOC IMG` / `DOC VID`) টাইমলাইন/গ্রিড/লিস্ট আকারে দেখাবে।
-- **Windows Desktop Native App + Drag & Drop (`TeleVault-Setup-v1.2.0.exe`)**:
-  - সম্পূর্ণ Rust-এ তৈরি উইন্ডোজ ডেস্কটপ অ্যাপ ও **নেটিভ ইনস্টলার** (বিল্ট-ইন **`Uninstall.exe`** সহ; পোর্টেবল নয়)।
+- **Windows Desktop Native Workstation + Drag & Drop (`TeleVault-Setup-v1.3.0.exe`)**:
+  - সম্পূর্ণ Rust-এ তৈরি উইন্ডোজ ডেস্কটপ অ্যাপ ও **নেটিভ ইনস্টলার** (বিল্ট-ইন **`Uninstall.exe`** সহ; পোর্টেবল নয়)। ফোনের কপি নয়—পিসির জন্য আলাদা **২-কলাম ডেস্কটপ ওয়ার্কস্টেশন UI** (২-প্যান Channel Inspector, ২-কলাম Backup Mission Control, ২-কলাম Settings Bento Grid ও ওয়াইড গ্যালারি)।
   - উইন্ডোজ অ্যাপের যেকোনো জায়গায় **একসাথে একাধিক ফাইল, পুরো ফোল্ডার বা নেস্টেড সাব-ফোল্ডার** ড্র্যাগ করে ছেড়ে দিলে অরিজিনাল ফোল্ডার স্ট্রাকচার সহ সরাসরি ক্লাউডে আপলোড হয়ে যাবে।
 - **Cloud Folders ও Private Encrypted Vault (`Drive`)**:
   - কালার-কোডেড ফোল্ডার, সাব-ফোল্ডার ও সোলো **Private Telegram Group** তৈরি করা যাবে।
@@ -69,6 +72,9 @@
   - **Timeline (মাস অনুযায়ী)** / **Grid** / **List** ভিউ, সার্চ, সর্ট, **Audio Player**, **HEIC প্রিভিউ**, ডানে/বামে সুইপ, **★ Starred**, এবং সম্পূর্ণ অফলাইনে ফোনের ফটো থেকে **👤 People (Face Grouping)**।
 - **Phone/PC File Manager, ZIP & Storage Cleaner (`Drive → Phone Files / Cleaner`)**:
   - অফলাইনেও ফাইল ব্রাউজ, রিনেম, কপি, ডিলিট, **ZIP দেখা/এক্সট্র্যাক্ট/তৈরি**, **Duplicate Finder**, **Large Files**, এবং আগে ব্যাকআপ হওয়া ছবি/ভিডিও নিরাপদে ডিলিট করে ফোনের জায়গা খালি করা (**Free Up Space**)।
+- **প্রতি ফাইলের বিপরীতে JSON রিসিপ্ট ও নতুন ডিভাইসে অটো-রিজিউম (`*.tvbackup.json`)**:
+  - প্রতিটি ফাইল আপলোড হওয়ার পর তার বিপরীতে একটি `<filename>.tvbackup.json` রিসিপ্ট তৈরি হয়ে টেলিগ্রামে আপলোড থাকে।
+  - ভবিষ্যতে বা অন্য কোনো ফোন/পিসিতে আপনার একাউন্টে লগইন করে চ্যানেল সিলেক্ট করলে (বা **Sync Cloud JSONs** চাপলে) ওই JSON গুলো দেখে TeleVault নিজে থেকেই বুঝে নেবে কোন কোন ফাইল আগে আপলোড হয়েছে, এবং শুধু বাকি নতুন ফাইলগুলোই আপলোড করবে (ফাইলের timestamp পরিবর্তন হলেও `quick_hash` দিয়ে শনাক্ত করে)।
 - **২৪/৭ সাইলেন্ট ব্যাকআপ, ফোল্ডার সিলেকশন, বাকি কাউন্টার ও ২ GB ক্যাশ**:
   - **ফোল্ডার Include / Exclude সিলেকশন**: কোন কোন ফোল্ডার ব্যাকআপ হবে আর কোনগুলো হবে না তা সরাসরি টগল সুইচ দিয়ে বেছে নিন (**All Folders except Excluded** বা **Only Selected Folders** মোড, সার্চ, **Exclude Screenshots** কুইক বাটন, এবং পিসি/ফোনের কাস্টম ফোল্ডার পাথ যোগ করার সুবিধা)।
   - কোনো নোটিফিকেশন ছাড়াই প্রতি ৫ মিনিটে চেক করে, কতটি ফাইল আপলোড হয়েছে (`Uploaded`) ও **কতটি আপলোড বাকি আছে (`Remaining`)** তা লাইভ দেখায়।
@@ -80,7 +86,7 @@
 2. **Dual-Bot ব্যাকআপ (Local Server + Cloud Bot #2)**: আপনার প্রাইভেট চ্যানেলে ২টি বট অ্যাডমিন করুন → **Backup / Settings**-এ **Bot Token + Channel ID** বেছে **Private Channel ID (`-100...`)**, **Bot #1 Token** (লোকাল Docker সার্ভার, **Auto-Detect** চাপলে নিজেই খুঁজবে), এবং **Bot #2 Token** (লোকাল সার্ভার বন্ধ থাকলে অটো আপলোড করবে) দিয়ে **`Auto`** মোড সেভ করুন।
 3. **ফোল্ডার বাছাই (Backup Folders)**: **Backup → Backup Rules → Backup Folders Selection** থেকে মোড বেছে নিন, যেসব ফোল্ডার ব্যাকআপ করতে চান সেগুলো **Backup (ON)** এবং বাদ দিতে চাইলে **Skip (OFF)** করে **Apply Backup Settings** চাপুন।
 4. **Wi-Fi / Mobile Data**: **Settings → 24/7 Background Auto-Upload** বা **Backup Rules** থেকে `Wi-Fi + Mobile Data` / `Wi-Fi Only` / `Mobile Data Only` এবং **Whole-Phone Preset** চালু করতে পারবেন।
-5. **Windows ইনস্টল ও আনইনস্টল**: [Releases](https://github.com/tafimofficial/backup/releases) থেকে **`TeleVault-Setup-v1.2.0.exe`** ডাউনলোড করে ইনস্টল করুন (Android-এর জন্য **`TeleVault-v1.2.0.apk`**)। পরে আনইনস্টল করতে **Windows Settings → Installed apps** বা **Start Menu → Uninstall TeleVault** ব্যবহার করুন।
+5. **Windows ইনস্টল ও আনইনস্টল**: [Releases](https://github.com/tafimofficial/backup/releases) থেকে **`TeleVault-Setup-v1.3.0.exe`** ডাউনলোড করে ইনস্টল করুন (Android-এর জন্য **`TeleVault-v1.3.0.apk`**)। পরে আনইনস্টল করতে **Windows Settings → Installed apps** বা **Start Menu → Uninstall TeleVault** ব্যবহার করুন।
 
 ---
 

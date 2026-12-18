@@ -4,12 +4,33 @@ use crate::localsend::{
     is_local_bot_server_reachable, upload_to_custom_api, upload_via_bot_api,
 };
 use crate::telegram::TelegramManager;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Mutex, Notify, RwLock};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BackupFileReceipt {
+    pub v: u32,
+    pub app: String,
+    pub dedup_key: String,
+    pub quick_hash: String,
+    pub name: String,
+    pub size: u64,
+    pub date_modified: i64,
+    pub kind: String,
+    pub mime: String,
+    pub folder: String,
+    pub device: String,
+    pub target_msg_id: Option<i32>,
+    pub provider: String,
+    pub parts: usize,
+    pub uploaded_at: u64,
+}
 
 #[derive(Clone, Debug, Serialize)]
 pub struct DeviceFolderStat {
@@ -42,6 +63,8 @@ pub struct BackupStatusSnapshot {
     pub last_scan_ts: u64,
     pub last_error: Option<String>,
     pub wifi_connected: bool,
+    pub remote_receipts_count: u64,
+    pub remote_syncing: bool,
     pub recent: Vec<BackupRecord>,
 }
 
@@ -63,6 +86,7 @@ struct LiveProgress {
     queue_done_in_run: usize,
     last_scan_ts: u64,
     last_error: Option<String>,
+    remote_syncing: bool,
 }
 
 impl BackupEngine {
@@ -171,8 +195,109 @@ impl BackupEngine {
             last_scan_ts: live.last_scan_ts,
             last_error: live.last_error,
             wifi_connected: wifi,
+            remote_receipts_count: st.remote_receipts_count.max(st.uploaded_hashes.len() as u64),
+            remote_syncing: live.remote_syncing,
             recent: st.recent.into_iter().collect(),
         }
+    }
+
+    pub async fn sync_remote_receipts(&self, force_full: bool) -> Result<(usize, usize), String> {
+        let cfg = self.config.get_config();
+        self.sync_remote_receipts_for_cfg(&cfg, force_full).await
+    }
+
+    async fn sync_remote_receipts_for_cfg(
+        &self,
+        cfg: &crate::config::AppConfig,
+        force_full: bool,
+    ) -> Result<(usize, usize), String> {
+        let Some(peer_id) = resolve_backup_peer_id(cfg) else {
+            return Err("No backup channel selected".to_string());
+        };
+        if !self.tg.session.has_auth_key() {
+            return Err("Telegram account not signed in for cloud receipt sync".to_string());
+        }
+
+        let min_msg_id = if force_full {
+            0
+        } else {
+            self.config
+                .backup_state
+                .read()
+                .unwrap()
+                .remote_synced_msg_ids
+                .get(&peer_id)
+                .copied()
+                .unwrap_or(0)
+        };
+
+        {
+            let mut live = self.live.write().await;
+            live.remote_syncing = true;
+        }
+        let scan_res = self
+            .tg
+            .scan_backup_receipt_files(peer_id, min_msg_id, &self.config.paths.file_cache_dir)
+            .await;
+        {
+            let mut live = self.live.write().await;
+            live.remote_syncing = false;
+        }
+        let scan = scan_res?;
+
+        let mut imported = 0usize;
+        let receipt_count = scan.receipts.len();
+        {
+            let mut st = self.config.backup_state.write().unwrap();
+            for val in scan.receipts {
+                let Ok(rec) = serde_json::from_value::<BackupFileReceipt>(val) else {
+                    continue;
+                };
+                let mut is_new = false;
+                if !rec.dedup_key.trim().is_empty() && st.uploaded_keys.insert(rec.dedup_key.clone()) {
+                    is_new = true;
+                }
+                if !rec.quick_hash.trim().is_empty() && st.uploaded_hashes.insert(rec.quick_hash.clone()) {
+                    is_new = true;
+                }
+                if is_new {
+                    imported += 1;
+                    st.total_uploaded_bytes = st.total_uploaded_bytes.saturating_add(rec.size);
+                    if st.recent.len() < 40 {
+                        st.push_record(BackupRecord {
+                            name: rec.name.clone(),
+                            kind: rec.kind.clone(),
+                            size: rec.size,
+                            status: "ok".to_string(),
+                            message: format!(
+                                "Cloud synced ({})",
+                                if rec.device.is_empty() { "Telegram" } else { &rec.device }
+                            ),
+                            timestamp: rec.uploaded_at,
+                        });
+                    }
+                }
+            }
+            if scan.newest_msg_id > 0 {
+                let prev = st.remote_synced_msg_ids.get(&peer_id).copied().unwrap_or(0);
+                if scan.newest_msg_id > prev {
+                    st.remote_synced_msg_ids.insert(peer_id, scan.newest_msg_id);
+                }
+            }
+            st.remote_receipts_count = st.remote_receipts_count.max(st.uploaded_hashes.len() as u64);
+            st.total_uploaded_count = st.total_uploaded_count.max(st.uploaded_keys.len() as u64);
+        }
+        let _ = self.config.save_backup_state();
+        self.invalidate_pending_cache().await;
+        if imported > 0 {
+            self.config.add_log(
+                "INFO",
+                format!(
+                    "Synced {imported} cloud backup receipt(s) ({receipt_count} JSON(s) from peer {peer_id})"
+                ),
+            );
+        }
+        Ok((scan.scanned_messages, imported))
     }
 
     pub async fn retry_failed(&self) {
@@ -253,8 +378,20 @@ impl BackupEngine {
         {
             let mut live = self.live.write().await;
             live.running = true;
-            live.state_label = "Scanning phone media...".to_string();
+            live.state_label = "Checking cloud JSON receipts...".to_string();
             live.last_error = None;
+        }
+
+        if self.tg.session.has_auth_key() && resolve_backup_peer_id(&cfg).is_some() {
+            if let Err(err) = self.sync_remote_receipts_for_cfg(&cfg, false).await {
+                self.config
+                    .add_log("WARN", format!("Cloud receipt pre-sync skipped: {err}"));
+            }
+        }
+
+        {
+            let mut live = self.live.write().await;
+            live.state_label = "Scanning phone media...".to_string();
         }
 
         let cfg_scan = cfg.clone();
@@ -382,12 +519,25 @@ impl BackupEngine {
             };
 
             let key = dedup_key(&item.name, item.size, item.date_modified);
+            let qh_opt = if res.is_ok() {
+                let p_buf = path.to_path_buf();
+                let sz = item.size;
+                tokio::task::spawn_blocking(move || compute_quick_hash(&p_buf, sz))
+                    .await
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
             match res {
-                Ok(msg) => {
+                Ok((msg, target_msg_id, parts)) => {
                     consecutive_transient = 0;
                     {
                         let mut st = self.config.backup_state.write().unwrap();
-                        st.uploaded_keys.insert(key);
+                        st.uploaded_keys.insert(key.clone());
+                        if let Some(ref qh) = qh_opt {
+                            st.uploaded_hashes.insert(qh.clone());
+                        }
                         st.total_uploaded_count += 1;
                         st.total_uploaded_bytes += item.size;
                         st.push_record(BackupRecord {
@@ -395,11 +545,71 @@ impl BackupEngine {
                             kind: item.kind.clone(),
                             size: item.size,
                             status: "ok".to_string(),
-                            message: msg,
+                            message: msg.clone(),
                             timestamp: now_secs(),
                         });
                     }
                     let _ = self.config.save_backup_state();
+
+                    // Upload matching per-file *.tvbackup.json receipt alongside the file
+                    if latest_cfg.upload_json_receipts {
+                        let receipt = BackupFileReceipt {
+                            v: 1,
+                            app: "televault".to_string(),
+                            dedup_key: key.clone(),
+                            quick_hash: qh_opt.clone().unwrap_or_default(),
+                            name: item.name.clone(),
+                            size: item.size,
+                            date_modified: item.date_modified,
+                            kind: item.kind.clone(),
+                            mime: item.mime.clone(),
+                            folder: item.bucket.clone(),
+                            device: self.config.device_model.clone(),
+                            target_msg_id,
+                            provider: latest_cfg.upload_provider.clone(),
+                            parts,
+                            uploaded_at: now_secs(),
+                        };
+                        if let Ok(json_bytes) = serde_json::to_vec_pretty(&receipt) {
+                            let rcpt_tmp = self.config.paths.file_cache_dir.join(format!(
+                                "rcpt_{}_{}.tvbackup.json",
+                                now_secs(),
+                                idx
+                            ));
+                            if tokio::fs::write(&rcpt_tmp, &json_bytes).await.is_ok() {
+                                let rcpt_name = format!("{}.tvbackup.json", item.name);
+                                match upload_receipt_sidecar(
+                                    &self.tg,
+                                    &latest_cfg,
+                                    &rcpt_tmp,
+                                    &rcpt_name,
+                                    local_online_once,
+                                )
+                                .await
+                                {
+                                    Ok(rcpt_msg_id) => {
+                                        let mut st = self.config.backup_state.write().unwrap();
+                                        st.remote_receipts_count = st.remote_receipts_count.saturating_add(1);
+                                        if let (Some(pid), Some(mid)) = (resolve_backup_peer_id(&latest_cfg), rcpt_msg_id) {
+                                            let prev = st.remote_synced_msg_ids.get(&pid).copied().unwrap_or(0);
+                                            if mid > prev {
+                                                st.remote_synced_msg_ids.insert(pid, mid);
+                                            }
+                                        }
+                                        drop(st);
+                                        let _ = self.config.save_backup_state();
+                                    }
+                                    Err(re) => {
+                                        self.config.add_log(
+                                            "WARN",
+                                            format!("Uploaded {}, JSON receipt warning: {re}", item.name),
+                                        );
+                                    }
+                                }
+                                let _ = tokio::fs::remove_file(&rcpt_tmp).await;
+                            }
+                        }
+                    }
 
                     // Gentle pacing (~2.4s min interval) prevents Telegram 429 flood bursts!
                     let elapsed = upload_started.elapsed();
@@ -689,9 +899,63 @@ fn filter_pending_items(
                 return false;
             }
             let key = dedup_key(&item.name, item.size, item.date_modified);
-            !st.uploaded_keys.contains(&key) && !st.failed_keys.contains(&key)
+            if st.uploaded_keys.contains(&key) || st.failed_keys.contains(&key) {
+                return false;
+            }
+            if !st.uploaded_hashes.is_empty() {
+                if let Some(qh) = compute_quick_hash(Path::new(&item.path), item.size) {
+                    if st.uploaded_hashes.contains(&qh) {
+                        return false;
+                    }
+                }
+            }
+            true
         })
         .collect()
+}
+
+pub fn resolve_backup_peer_id(cfg: &crate::config::AppConfig) -> Option<i64> {
+    if cfg.upload_provider == "bot_api" {
+        if let Ok(id) = cfg.bot_chat_id.trim().parse::<i64>() {
+            return Some(id);
+        }
+    }
+    cfg.backup_chat_id
+}
+
+pub fn compute_quick_hash(path: &Path, expected_size: u64) -> Option<String> {
+    let mut f = std::fs::File::open(path).ok()?;
+    let actual_size = f.metadata().ok().map(|m| m.len()).unwrap_or(expected_size);
+    if actual_size == 0 {
+        return None;
+    }
+    let chunk_cap = 65_536usize;
+    let mut hasher = Sha256::new();
+    hasher.update(actual_size.to_le_bytes());
+
+    let mut head = vec![0u8; chunk_cap.min(actual_size as usize)];
+    if f.read_exact(&mut head).is_ok() {
+        hasher.update(&head);
+    }
+    if actual_size > chunk_cap as u64 {
+        let tail_start = actual_size - chunk_cap as u64;
+        if f.seek(SeekFrom::Start(tail_start)).is_ok() {
+            let mut tail = vec![0u8; chunk_cap];
+            if f.read_exact(&mut tail).is_ok() {
+                hasher.update(&tail);
+            }
+        }
+    }
+    let digest = hex::encode(hasher.finalize());
+    Some(format!("{actual_size}:{}", &digest[..32]))
+}
+
+fn extract_msg_id(summary: &str) -> Option<i32> {
+    let marker = "msg #";
+    let idx = summary.find(marker)?;
+    let rest = &summary[idx + marker.len()..];
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse::<i32>().ok()
 }
 
 fn is_transient_error(err: &str) -> bool {
@@ -715,10 +979,10 @@ async fn upload_single_item(
     path: &Path,
     item: &android_bridge::DeviceMediaItem,
     local_online_once: Option<bool>,
-) -> Result<String, String> {
+) -> Result<(String, Option<i32>, usize), String> {
     match cfg.upload_provider.as_str() {
         "bot_api" => {
-            upload_via_bot_api(
+            let s = upload_via_bot_api(
                 cfg,
                 cfg.backup_chat_id,
                 path,
@@ -727,26 +991,81 @@ async fn upload_single_item(
                 &item.kind,
                 local_online_once,
             )
-            .await
+            .await?;
+            let mid = extract_msg_id(&s);
+            Ok((s, mid, 1))
         }
-        "custom_api" => upload_to_custom_api(cfg, path, &item.name, &item.mime).await,
+        "custom_api" => {
+            let s = upload_to_custom_api(cfg, path, &item.name, &item.mime).await?;
+            Ok((s, None, 1))
+        }
         _ => {
             let chat_id = cfg
                 .backup_chat_id
                 .ok_or_else(|| "No backup channel selected".to_string())?;
-            tg.upload_file_to_channel(
-                chat_id,
+            let msg_id = tg
+                .upload_file_to_channel(
+                    chat_id,
+                    path,
+                    &item.name,
+                    &item.mime,
+                    &item.kind,
+                    item.width,
+                    item.height,
+                    item.duration_ms,
+                    &cfg.upload_mode,
+                )
+                .await?;
+            Ok((format!("Backed up (msg #{msg_id})"), Some(msg_id), 1))
+        }
+    }
+}
+
+async fn upload_receipt_sidecar(
+    tg: &TelegramManager,
+    cfg: &crate::config::AppConfig,
+    path: &Path,
+    receipt_name: &str,
+    local_online_once: Option<bool>,
+) -> Result<Option<i32>, String> {
+    let mut doc_cfg = cfg.clone();
+    doc_cfg.upload_mode = "original".to_string();
+    match doc_cfg.upload_provider.as_str() {
+        "bot_api" => {
+            let s = upload_via_bot_api(
+                &doc_cfg,
+                doc_cfg.backup_chat_id,
                 path,
-                &item.name,
-                &item.mime,
-                &item.kind,
-                item.width,
-                item.height,
-                item.duration_ms,
-                &cfg.upload_mode,
+                receipt_name,
+                "application/json",
+                "file",
+                local_online_once,
             )
-            .await
-            .map(|msg_id| format!("Backed up (msg #{msg_id})"))
+            .await?;
+            Ok(extract_msg_id(&s))
+        }
+        "custom_api" => {
+            let _ = upload_to_custom_api(&doc_cfg, path, receipt_name, "application/json").await?;
+            Ok(None)
+        }
+        _ => {
+            let chat_id = doc_cfg
+                .backup_chat_id
+                .ok_or_else(|| "No backup channel selected".to_string())?;
+            let mid = tg
+                .upload_file_to_channel(
+                    chat_id,
+                    path,
+                    receipt_name,
+                    "application/json",
+                    "file",
+                    0,
+                    0,
+                    0,
+                    "original",
+                )
+                .await?;
+            Ok(Some(mid))
         }
     }
 }
@@ -761,9 +1080,10 @@ async fn upload_split_item(
     total_size: u64,
     split_bytes: u64,
     local_online_once: Option<bool>,
-) -> Result<String, String> {
+) -> Result<(String, Option<i32>, usize), String> {
     let total_parts = ((total_size + split_bytes - 1) / split_bytes) as usize;
     let mut offset = 0u64;
+    let mut first_msg_id: Option<i32> = None;
     for idx in 0..total_parts {
         let chunk_len = (total_size - offset).min(split_bytes);
         let part_name = format!("{name}.part{:03}", idx + 1);
@@ -771,9 +1091,8 @@ async fn upload_split_item(
         let src = src_path.to_path_buf();
         let dst = part_path.clone();
         tokio::task::spawn_blocking(move || -> Result<(), String> {
-            use std::io::{Read, Seek, Write};
             let mut in_f = std::fs::File::open(&src).map_err(|e| format!("{e}"))?;
-            in_f.seek(std::io::SeekFrom::Start(offset))
+            in_f.seek(SeekFrom::Start(offset))
                 .map_err(|e| format!("{e}"))?;
             let mut out_f = std::fs::File::create(&dst).map_err(|e| format!("{e}"))?;
             let mut rem = chunk_len;
@@ -787,6 +1106,7 @@ async fn upload_split_item(
                 out_f.write_all(&buf[..n]).map_err(|e| format!("{e}"))?;
                 rem -= n as u64;
             }
+            use std::io::Write;
             out_f.flush().map_err(|e| format!("{e}"))?;
             Ok(())
         })
@@ -810,11 +1130,18 @@ async fn upload_split_item(
         split_cfg.upload_mode = "original".to_string();
         let up_res = upload_single_item(tg, &split_cfg, &part_path, &part_item, local_online_once).await;
         let _ = tokio::fs::remove_file(&part_path).await;
-        up_res?;
+        let (_, mid, _) = up_res?;
+        if first_msg_id.is_none() {
+            first_msg_id = mid;
+        }
         offset += chunk_len;
         tokio::time::sleep(Duration::from_millis(1200)).await;
     }
-    Ok(format!("Split backup uploaded ({total_parts} parts)"))
+    Ok((
+        format!("Split backup uploaded ({total_parts} parts)"),
+        first_msg_id,
+        total_parts,
+    ))
 }
 
 #[cfg(test)]
@@ -844,5 +1171,35 @@ mod tests {
         assert!(!is_item_folder_included(&cfg, "Download", "/storage/emulated/0/Download/b.jpg"));
         assert!(is_item_folder_included(&cfg, "Ceremony", "D:\\Wedding\\Ceremony\\01.jpg"));
         assert!(!is_item_folder_included(&cfg, "Outtakes", "D:\\Wedding\\Outtakes\\bad.jpg"));
+    }
+
+    #[test]
+    fn quick_hash_cross_device_dedup() {
+        let mut tmp = std::env::temp_dir();
+        tmp.push(format!("tv_qh_test_{}.jpg", now_secs()));
+        let payload = vec![42u8; 2048];
+        std::fs::write(&tmp, &payload).unwrap();
+        let qh = compute_quick_hash(&tmp, payload.len() as u64).unwrap();
+        let mut cfg = AppConfig::default();
+        cfg.backup_folder_mode = "all_except_excluded".to_string();
+        let mut st = crate::config::BackupState::default();
+        st.uploaded_hashes.insert(qh);
+
+        let item = android_bridge::DeviceMediaItem {
+            id: 1,
+            path: tmp.to_string_lossy().to_string(),
+            name: "IMG_999.jpg".to_string(),
+            mime: "image/jpeg".to_string(),
+            size: payload.len() as u64,
+            date_modified: 999999,
+            kind: "photo".to_string(),
+            bucket: "Camera".to_string(),
+            width: 100,
+            height: 100,
+            duration_ms: 0,
+        };
+        let remaining = filter_pending_items(&cfg, &st, vec![item]);
+        let _ = std::fs::remove_file(&tmp);
+        assert_eq!(remaining.len(), 0);
     }
 }

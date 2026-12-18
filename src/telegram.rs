@@ -116,6 +116,13 @@ impl MessageCache {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct RemoteReceiptScan {
+    pub newest_msg_id: i32,
+    pub scanned_messages: usize,
+    pub receipts: Vec<serde_json::Value>,
+}
+
 pub struct TelegramManager {
     config: Arc<ConfigStore>,
     pub session: Arc<FileSession>,
@@ -697,6 +704,9 @@ impl TelegramManager {
                     scanned += 1;
                     last_seen_id = Some(msg.id());
                     if let Some(item) = classify_message_media(peer_id, &msg) {
+                        if item.file_name.ends_with(".tvbackup.json") {
+                            continue;
+                        }
                         let matches = match filter {
                             "media" => item.kind == "image" || item.kind == "video",
                             "photos" => item.kind == "image",
@@ -947,6 +957,64 @@ impl TelegramManager {
         }
         let len = tokio::fs::metadata(dest).await.map(|m| m.len()).unwrap_or(0);
         Ok(len)
+    }
+
+    /// Scans channel/chat messages newer than `min_msg_id` for `*.tvbackup.json` sidecar receipts
+    /// so logging in on another device or reinstalling restores what was already uploaded.
+    pub async fn scan_backup_receipt_files(
+        &self,
+        peer_id: i64,
+        min_msg_id: i32,
+        temp_dir: &Path,
+    ) -> Result<RemoteReceiptScan, String> {
+        let client = self.get_client().await?;
+        let pref = self.resolve_peer_ref(peer_id).await?;
+        let mut iter = client.iter_messages(pref);
+        let max_scan = 8000usize;
+        let mut newest_msg_id = min_msg_id;
+        let mut scanned_messages = 0usize;
+        let mut receipts = Vec::new();
+        let _ = tokio::fs::create_dir_all(temp_dir).await;
+
+        while scanned_messages < max_scan {
+            let msg_opt = iter
+                .next()
+                .await
+                .map_err(|e| format!("Failed scanning cloud receipts: {e}"))?;
+            let Some(msg) = msg_opt else {
+                break;
+            };
+            let mid = msg.id();
+            if newest_msg_id < mid {
+                newest_msg_id = mid;
+            }
+            if min_msg_id > 0 && mid <= min_msg_id {
+                break;
+            }
+            scanned_messages += 1;
+
+            if let Some(Media::Document(doc)) = msg.media() {
+                let fname = doc.name().unwrap_or("");
+                let sz = doc.size().unwrap_or(0);
+                if fname.ends_with(".tvbackup.json") && sz > 0 && sz <= 512 * 1024 {
+                    let tmp = temp_dir.join(format!("tvrcpt_{peer_id}_{mid}.json"));
+                    if client.download_media(&doc, &tmp).await.is_ok() {
+                        if let Ok(bytes) = tokio::fs::read(&tmp).await {
+                            if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                                receipts.push(val);
+                            }
+                        }
+                        let _ = tokio::fs::remove_file(&tmp).await;
+                    }
+                }
+            }
+        }
+
+        Ok(RemoteReceiptScan {
+            newest_msg_id,
+            scanned_messages,
+            receipts,
+        })
     }
 }
 

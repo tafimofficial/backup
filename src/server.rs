@@ -73,6 +73,7 @@ pub async fn start_local_server(state: AppState) -> Result<u16, String> {
         )
         .route("/api/backup/status", get(api_backup_status))
         .route("/api/backup/folders", get(api_backup_folders))
+        .route("/api/backup/sync_cloud", post(api_backup_sync_cloud))
         .route("/api/backup/scan", post(api_backup_scan))
         .route("/api/backup/retry", post(api_backup_retry))
         .route("/api/backup/export", post(api_backup_export))
@@ -825,6 +826,33 @@ async fn api_backup_folders(
     }
 }
 
+#[derive(Deserialize, Default)]
+struct SyncCloudBody {
+    #[serde(default)]
+    force_full: bool,
+}
+
+async fn api_backup_sync_cloud(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    body: Option<Json<SyncCloudBody>>,
+) -> Response {
+    if !check_auth(&st, &headers, q.token.as_deref()) {
+        return unauth_json();
+    }
+    let force_full = body.map(|b| b.force_full).unwrap_or(false);
+    match st.backup.sync_remote_receipts(force_full).await {
+        Ok((scanned, imported)) => Json(serde_json::json!({
+            "ok": true,
+            "scanned": scanned,
+            "imported": imported,
+        }))
+        .into_response(),
+        Err(e) => err_json(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
 async fn api_backup_scan(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -999,6 +1027,12 @@ async fn api_save_settings(
     }
 
     st.backup.invalidate_pending_cache().await;
+    if old_cfg.backup_chat_id != new_cfg.backup_chat_id || old_cfg.bot_chat_id != new_cfg.bot_chat_id {
+        let bk = Arc::clone(&st.backup);
+        tokio::spawn(async move {
+            let _ = bk.sync_remote_receipts(false).await;
+        });
+    }
     st.lan.sync_with_config().await;
     if new_cfg.backup_enabled {
         android_bridge::set_backup_service_state(
@@ -1781,7 +1815,10 @@ async fn api_cleaner_analyze(
     if !check_auth(&st, &headers, q.token.as_deref()) {
         return unauth_json();
     }
-    let uploaded_keys = st.config.backup_state.read().unwrap().uploaded_keys.clone();
+    let (uploaded_keys, uploaded_hashes) = {
+        let st_r = st.config.backup_state.read().unwrap();
+        (st_r.uploaded_keys.clone(), st_r.uploaded_hashes.clone())
+    };
     let (cache_bytes, cache_count) = st.thumb.cache_stats();
 
     let res = tokio::task::spawn_blocking(move || {
@@ -1797,7 +1834,12 @@ async fn api_cleaner_analyze(
                 let mtime = c.get("date_modified").and_then(|v| v.as_i64()).unwrap_or(0);
                 let path = c.get("path").and_then(|v| v.as_str()).unwrap_or("");
                 let key = crate::backup::dedup_key(name, size, mtime);
-                if uploaded_keys.contains(&key) && backed_up.len() < 200 {
+                let is_matched = uploaded_keys.contains(&key)
+                    || (!uploaded_hashes.is_empty()
+                        && !path.is_empty()
+                        && crate::backup::compute_quick_hash(std::path::Path::new(path), size)
+                            .is_some_and(|qh| uploaded_hashes.contains(&qh)));
+                if is_matched && backed_up.len() < 200 {
                     backed_up_bytes += size;
                     backed_up.push(c.clone());
                 }

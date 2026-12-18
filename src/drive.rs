@@ -727,6 +727,63 @@ impl DriveEngine {
             st.files.push(item.clone());
         }
         self.save_drive()?;
+
+        if !encrypt_vault && cfg.upload_json_receipts && !orig_name.ends_with(".tvbackup.json") {
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            let src_for_hash = src_path.to_path_buf();
+            let qh = tokio::task::spawn_blocking(move || {
+                crate::backup::compute_quick_hash(&src_for_hash, orig_size)
+            })
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+            let receipt = crate::backup::BackupFileReceipt {
+                v: 1,
+                app: "televault".to_string(),
+                dedup_key: crate::backup::dedup_key(orig_name, orig_size, mtime),
+                quick_hash: qh,
+                name: orig_name.to_string(),
+                size: orig_size,
+                date_modified: mtime,
+                kind: "drive".to_string(),
+                mime: item.mime.clone(),
+                folder: item.folder_id.clone(),
+                device: self.config.device_model.clone(),
+                target_msg_id: item.msg_ids.first().copied(),
+                provider: "mtproto".to_string(),
+                parts: item.part_count,
+                uploaded_at: now_secs(),
+            };
+            if let Ok(json_bytes) = serde_json::to_vec_pretty(&receipt) {
+                let rcpt_tmp = self.config.paths.file_cache_dir.join(format!(
+                    "drv_rcpt_{}_{}.tvbackup.json",
+                    now_secs(),
+                    rand_hex(4)
+                ));
+                if tokio::fs::write(&rcpt_tmp, &json_bytes).await.is_ok() {
+                    let rcpt_name = format!("{orig_name}.tvbackup.json");
+                    let _ = self
+                        .tg
+                        .upload_file_with_caption(
+                            target_peer,
+                            &rcpt_tmp,
+                            &rcpt_name,
+                            "application/json",
+                            "",
+                            false,
+                        )
+                        .await;
+                    let _ = tokio::fs::remove_file(&rcpt_tmp).await;
+                }
+            }
+        }
+
         self.config.add_log(
             "INFO",
             format!(
@@ -806,6 +863,20 @@ impl DriveEngine {
                 let meta_len = tokio::fs::metadata(&cur_path).await.map(|m| m.len()).unwrap_or(0);
                 if meta_len == 0 {
                     continue;
+                }
+                if !encrypt_vault {
+                    let already_in_folder = {
+                        let st = self.drive_state.read().unwrap();
+                        st.files.iter().any(|f| {
+                            !f.encrypted
+                                && f.folder_id == folder_id
+                                && f.name == name
+                                && f.size == meta_len
+                        })
+                    };
+                    if already_in_folder {
+                        continue;
+                    }
                 }
                 self.upload_to_drive(&cur_path, &name, &mime, &folder_id, encrypt_vault, None)
                     .await?;

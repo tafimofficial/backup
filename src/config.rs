@@ -1,6 +1,10 @@
 use rand::Rng;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
+
+fn default_true() -> bool {
+    true
+}
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -56,6 +60,8 @@ pub struct AppConfig {
     pub upload_concurrency: u8,
     pub auto_split_backup: bool,
     pub split_threshold_mb: u64,
+    #[serde(default = "default_true")]
+    pub upload_json_receipts: bool,
 
     // Upload provider credentials ("mtproto" | "bot_api" | "custom_api")
     pub upload_provider: String,
@@ -118,6 +124,7 @@ impl Default for AppConfig {
             upload_concurrency: 1,
             auto_split_backup: false,
             split_threshold_mb: 1900,
+            upload_json_receipts: true,
             upload_provider: "mtproto".to_string(),
             bot_token: String::new(),
             bot_api_url: String::new(),
@@ -158,6 +165,12 @@ pub struct BackupState {
     #[serde(default)]
     pub state_version: u32,
     pub uploaded_keys: HashSet<String>,
+    #[serde(default)]
+    pub uploaded_hashes: HashSet<String>,
+    #[serde(default)]
+    pub remote_synced_msg_ids: HashMap<i64, i32>,
+    #[serde(default)]
+    pub remote_receipts_count: u64,
     pub failed_keys: Vec<String>,
     pub recent: VecDeque<BackupRecord>,
     pub total_uploaded_count: u64,
