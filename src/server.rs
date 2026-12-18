@@ -6,7 +6,9 @@ use crate::localsend::{
     discover_bot_api_servers, discover_devices, probe_localsend_device, send_file_localsend,
     test_bot_api_config, LanApiServer,
 };
-use crate::telegram::{classify_message_media, mime_from_filename, TelegramManager};
+use crate::telegram::{
+    classify_message_media, mime_from_filename, parse_split_part_name, TelegramManager,
+};
 use crate::thumb::ThumbEngine;
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
@@ -367,6 +369,166 @@ async fn api_media_thumb(
 struct StreamQuery {
     token: Option<String>,
     download: Option<bool>,
+    parts: Option<String>,
+}
+
+fn resolve_part_slice(part_sizes: &[u64], start: u64, end: u64) -> Option<(usize, u64, u64)> {
+    if part_sizes.is_empty() || end < start {
+        return None;
+    }
+    let total: u64 = part_sizes.iter().sum();
+    if start >= total || end >= total {
+        return None;
+    }
+    let mut acc = 0u64;
+    for (idx, &sz) in part_sizes.iter().enumerate() {
+        let next_acc = acc.saturating_add(sz);
+        if start < next_acc {
+            return Some((idx, start - acc, end - start + 1));
+        }
+        acc = next_acc;
+    }
+    None
+}
+
+async fn load_doc_parts_by_ids(
+    tg: &TelegramManager,
+    peer_id: i64,
+    msg_ids: &[i32],
+) -> Result<Vec<(grammers_client::media::Document, u64)>, String> {
+    let mut docs = Vec::with_capacity(msg_ids.len());
+    for &mid in msg_ids {
+        let msg = tg.get_message(peer_id, mid).await?;
+        let Some(Media::Document(doc)) = msg.media() else {
+            return Err(format!("Message {mid} is not a streamable document"));
+        };
+        let sz = doc.size().unwrap_or(0) as u64;
+        docs.push((doc, sz));
+    }
+    Ok(docs)
+}
+
+fn stream_multi_part_documents(
+    client: grammers_client::Client,
+    docs: Vec<(grammers_client::media::Document, u64)>,
+    mime: String,
+    disposition: String,
+    headers: &HeaderMap,
+) -> Response {
+    if docs.is_empty() {
+        return (StatusCode::NOT_FOUND, "No document parts").into_response();
+    }
+    let total: u64 = docs.iter().map(|(_, sz)| *sz).sum();
+    if total == 0 {
+        let first_doc = docs[0].0.clone();
+        let dl = client.iter_download(&first_doc);
+        let stream = futures_util::stream::unfold(dl, |mut dl| async move {
+            match dl.next().await {
+                Ok(Some(chunk)) => Some((Ok::<Bytes, std::io::Error>(Bytes::from(chunk)), dl)),
+                Ok(None) => None,
+                Err(e) => Some((Err(std::io::Error::other(format!("{e}"))), dl)),
+            }
+        });
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, mime)
+            .header(header::CONTENT_DISPOSITION, disposition)
+            .body(Body::from_stream(stream))
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    }
+
+    let sizes: Vec<u64> = docs.iter().map(|(_, sz)| *sz).collect();
+    let range = parse_range_header(headers, total);
+    let (status, start, end) = match range {
+        Some((s, e)) => (StatusCode::PARTIAL_CONTENT, s, e),
+        None => (StatusCode::OK, 0, total - 1),
+    };
+    let Some((start_idx, offset_in_part, len)) = resolve_part_slice(&sizes, start, end) else {
+        return StatusCode::RANGE_NOT_SATISFIABLE.into_response();
+    };
+
+    const CHUNK: u64 = 512 * 1024;
+    let skip_chunks = (offset_in_part / CHUNK) as i32;
+    let first_skip = (offset_in_part % CHUNK) as usize;
+    let first_part_rem = sizes[start_idx] - offset_in_part;
+    let init_dl = client
+        .iter_download(&docs[start_idx].0)
+        .chunk_size(CHUNK as i32)
+        .skip_chunks(skip_chunks);
+
+    let stream = futures_util::stream::unfold(
+        (client, docs, start_idx, init_dl, first_skip, first_part_rem, len),
+        |(client, docs, mut idx, mut dl, mut skip, mut part_rem, mut total_rem)| async move {
+            loop {
+                if total_rem == 0 {
+                    return None;
+                }
+                while part_rem == 0 {
+                    idx += 1;
+                    if idx >= docs.len() {
+                        return None;
+                    }
+                    part_rem = docs[idx].1;
+                    skip = 0;
+                    dl = client
+                        .iter_download(&docs[idx].0)
+                        .chunk_size(CHUNK as i32)
+                        .skip_chunks(0);
+                }
+                match dl.next().await {
+                    Ok(Some(mut chunk)) => {
+                        if skip >= chunk.len() {
+                            skip -= chunk.len();
+                            continue;
+                        }
+                        if skip > 0 {
+                            chunk.drain(..skip);
+                            skip = 0;
+                        }
+                        let take = (chunk.len() as u64).min(part_rem).min(total_rem) as usize;
+                        if take == 0 {
+                            continue;
+                        }
+                        part_rem -= take as u64;
+                        total_rem -= take as u64;
+                        chunk.truncate(take);
+                        return Some((
+                            Ok::<Bytes, std::io::Error>(Bytes::from(chunk)),
+                            (client, docs, idx, dl, 0, part_rem, total_rem),
+                        ));
+                    }
+                    Ok(None) => {
+                        if part_rem == 0 {
+                            continue;
+                        }
+                        return None;
+                    }
+                    Err(e) => {
+                        return Some((
+                            Err(std::io::Error::other(format!("{e}"))),
+                            (client, docs, idx, dl, 0, 0, 0),
+                        ))
+                    }
+                }
+            }
+        },
+    );
+
+    let mut builder = Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_LENGTH, len)
+        .header(header::CONTENT_DISPOSITION, disposition);
+    if status == StatusCode::PARTIAL_CONTENT {
+        builder = builder.header(
+            header::CONTENT_RANGE,
+            format!("bytes {start}-{end}/{total}"),
+        );
+    }
+    builder
+        .body(Body::from_stream(stream))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 fn parse_range_header(headers: &HeaderMap, total: u64) -> Option<(u64, u64)> {
@@ -404,6 +566,35 @@ async fn api_media_stream(
 ) -> Response {
     if !check_auth(&st, &headers, q.token.as_deref()) {
         return unauth_json();
+    }
+
+    if let Some(parts_str) = q.parts.as_deref() {
+        let part_ids: Vec<i32> = parts_str
+            .split(',')
+            .filter_map(|s| s.trim().parse::<i32>().ok())
+            .filter(|&id| id > 0)
+            .collect();
+        if part_ids.len() > 1 {
+            let client = match st.tg.get_client().await {
+                Ok(c) => c,
+                Err(e) => return (StatusCode::BAD_GATEWAY, e).into_response(),
+            };
+            let docs = match load_doc_parts_by_ids(&st.tg, peer_id, &part_ids).await {
+                Ok(d) => d,
+                Err(e) => return (StatusCode::BAD_GATEWAY, e).into_response(),
+            };
+            let first_name = docs[0].0.name().unwrap_or("");
+            let base_name = parse_split_part_name(first_name)
+                .map(|(b, _)| b.to_string())
+                .unwrap_or_else(|| format!("split_media_{msg_id}.mp4"));
+            let split_mime = mime_from_filename(&base_name).to_string();
+            let split_disp = if q.download.unwrap_or(false) {
+                format!("attachment; filename=\"{}\"", base_name.replace('"', "_"))
+            } else {
+                format!("inline; filename=\"{}\"", base_name.replace('"', "_"))
+            };
+            return stream_multi_part_documents(client, docs, split_mime, split_disp, &headers);
+        }
     }
 
     let msg = match st.tg.get_message(peer_id, msg_id).await {
@@ -503,91 +694,27 @@ async fn api_media_stream(
                 }
             }
 
-            if total == 0 {
-                let dl = client.iter_download(&doc);
-                let stream = futures_util::stream::unfold(dl, |mut dl| async move {
-                    match dl.next().await {
-                        Ok(Some(chunk)) => {
-                            Some((Ok::<Bytes, std::io::Error>(Bytes::from(chunk)), dl))
-                        }
-                        Ok(None) => None,
-                        Err(e) => Some((Err(std::io::Error::other(format!("{e}"))), dl)),
-                    }
-                });
-                return Response::builder()
-                    .status(StatusCode::OK)
-                    .header(header::CONTENT_TYPE, mime)
-                    .header(header::CONTENT_DISPOSITION, disposition)
-                    .body(Body::from_stream(stream))
-                    .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+            if parse_split_part_name(&file_name).is_some() {
+                if let Ok(Some((base_name, split_docs))) =
+                    st.tg.resolve_split_parts_around(peer_id, msg_id).await
+                {
+                    let split_mime = mime_from_filename(&base_name).to_string();
+                    let split_disp = if q.download.unwrap_or(false) {
+                        format!("attachment; filename=\"{}\"", base_name.replace('"', "_"))
+                    } else {
+                        format!("inline; filename=\"{}\"", base_name.replace('"', "_"))
+                    };
+                    return stream_multi_part_documents(
+                        client,
+                        split_docs,
+                        split_mime,
+                        split_disp,
+                        &headers,
+                    );
+                }
             }
 
-            let range = parse_range_header(&headers, total);
-            let (status, start, end) = match range {
-                Some((s, e)) => (StatusCode::PARTIAL_CONTENT, s, e),
-                None => (StatusCode::OK, 0, total - 1),
-            };
-            let len = end - start + 1;
-
-            const CHUNK: u64 = 512 * 1024;
-            let skip_chunks = (start / CHUNK) as i32;
-            let first_skip = (start % CHUNK) as usize;
-            let dl = client
-                .iter_download(&doc)
-                .chunk_size(CHUNK as i32)
-                .skip_chunks(skip_chunks);
-
-            let stream = futures_util::stream::unfold(
-                (dl, first_skip, len),
-                |(mut dl, mut skip, mut remaining)| async move {
-                    loop {
-                        if remaining == 0 {
-                            return None;
-                        }
-                        match dl.next().await {
-                            Ok(Some(mut chunk)) => {
-                                if skip >= chunk.len() {
-                                    skip -= chunk.len();
-                                    continue;
-                                }
-                                if skip > 0 {
-                                    chunk.drain(..skip);
-                                }
-                                let take = (chunk.len() as u64).min(remaining) as usize;
-                                remaining -= take as u64;
-                                chunk.truncate(take);
-                                return Some((
-                                    Ok::<Bytes, std::io::Error>(Bytes::from(chunk)),
-                                    (dl, 0, remaining),
-                                ));
-                            }
-                            Ok(None) => return None,
-                            Err(e) => {
-                                return Some((
-                                    Err(std::io::Error::other(format!("{e}"))),
-                                    (dl, 0, 0),
-                                ))
-                            }
-                        }
-                    }
-                },
-            );
-
-            let mut builder = Response::builder()
-                .status(status)
-                .header(header::CONTENT_TYPE, mime)
-                .header(header::ACCEPT_RANGES, "bytes")
-                .header(header::CONTENT_LENGTH, len)
-                .header(header::CONTENT_DISPOSITION, disposition);
-            if status == StatusCode::PARTIAL_CONTENT {
-                builder = builder.header(
-                    header::CONTENT_RANGE,
-                    format!("bytes {start}-{end}/{total}"),
-                );
-            }
-            builder
-                .body(Body::from_stream(stream))
-                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+            stream_multi_part_documents(client, vec![(doc, total)], mime, disposition, &headers)
         }
         _ => (StatusCode::BAD_REQUEST, "Unsupported media").into_response(),
     }
@@ -679,10 +806,88 @@ async fn api_media_save(
     State(st): State<AppState>,
     headers: HeaderMap,
     Path((peer_id, msg_id)): Path<(i64, i32)>,
-    Query(q): Query<TokenQuery>,
+    Query(q): Query<StreamQuery>,
 ) -> Response {
     if !check_auth(&st, &headers, q.token.as_deref()) {
         return unauth_json();
+    }
+    if let Some(parts_str) = q.parts.as_deref() {
+        let part_ids: Vec<i32> = parts_str
+            .split(',')
+            .filter_map(|s| s.trim().parse::<i32>().ok())
+            .filter(|&id| id > 0)
+            .collect();
+        if part_ids.len() > 1 {
+            let docs = match load_doc_parts_by_ids(&st.tg, peer_id, &part_ids).await {
+                Ok(d) => d,
+                Err(e) => return err_json(StatusCode::BAD_GATEWAY, e),
+            };
+            let first_name = docs[0].0.name().unwrap_or("");
+            let base_name = parse_split_part_name(first_name)
+                .map(|(b, _)| b.to_string())
+                .unwrap_or_else(|| format!("split_media_{msg_id}.mp4"));
+            let mime = mime_from_filename(&base_name).to_string();
+            let kind = if mime.starts_with("video/") {
+                "video"
+            } else if mime.starts_with("audio/") {
+                "audio"
+            } else if mime.starts_with("image/") {
+                "image"
+            } else {
+                "file"
+            }
+            .to_string();
+            let joined_path = st.thumb.file_cache_path(peer_id, msg_id, &base_name);
+            let _ = tokio::fs::remove_file(&joined_path).await;
+            let client = match st.tg.get_client().await {
+                Ok(c) => c,
+                Err(e) => return err_json(StatusCode::BAD_GATEWAY, e),
+            };
+            for (i, (doc, _)) in docs.into_iter().enumerate() {
+                let tmp_part = st
+                    .config
+                    .paths
+                    .file_cache_dir
+                    .join(format!("savpart_{msg_id}_{i}.tmp"));
+                if let Err(e) = client.download_media(&doc, &tmp_part).await {
+                    let _ = tokio::fs::remove_file(&tmp_part).await;
+                    let _ = tokio::fs::remove_file(&joined_path).await;
+                    return err_json(StatusCode::BAD_GATEWAY, format!("Part download error: {e}"));
+                }
+                let src = tmp_part.clone();
+                let dst = joined_path.clone();
+                let append_res = tokio::task::spawn_blocking(move || -> Result<(), String> {
+                    use std::fs::OpenOptions;
+                    let mut in_f = std::fs::File::open(&src).map_err(|e| format!("{e}"))?;
+                    let mut out_f = OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(&dst)
+                        .map_err(|e| format!("{e}"))?;
+                    std::io::copy(&mut in_f, &mut out_f).map_err(|e| format!("{e}"))?;
+                    Ok(())
+                })
+                .await;
+                let _ = tokio::fs::remove_file(&tmp_part).await;
+                if let Err(e) = append_res {
+                    return err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e}"));
+                }
+            }
+            let p = joined_path.to_string_lossy().to_string();
+            let bn = base_name.clone();
+            let res = tokio::task::spawn_blocking(move || {
+                android_bridge::save_file_to_gallery(&p, &bn, &mime, &kind)
+            })
+            .await;
+            st.thumb.enforce_cache_budget();
+            return match res {
+                Ok(Ok(saved_path)) => {
+                    Json(serde_json::json!({ "ok": true, "saved": saved_path })).into_response()
+                }
+                Ok(Err(e)) => err_json(StatusCode::INTERNAL_SERVER_ERROR, e),
+                Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e}")),
+            };
+        }
     }
     match ensure_media_cached(&st, peer_id, msg_id).await {
         Ok((cache_path, file_name, mime, kind)) => {
@@ -1499,6 +1704,20 @@ async fn api_drive_file_stream(
     if !check_auth(&st, &headers, q.token.as_deref()) {
         return unauth_json();
     }
+    if let Some(item) = st.drive.get_drive_file(&file_id) {
+        if !item.encrypted && !item.msg_ids.is_empty() {
+            if let Ok(client) = st.tg.get_client().await {
+                if let Ok(docs) = load_doc_parts_by_ids(&st.tg, item.peer_id, &item.msg_ids).await {
+                    let disp = if q.download.unwrap_or(false) {
+                        format!("attachment; filename=\"{}\"", item.name.replace('"', "_"))
+                    } else {
+                        format!("inline; filename=\"{}\"", item.name.replace('"', "_"))
+                    };
+                    return stream_multi_part_documents(client, docs, item.mime, disp, &headers);
+                }
+            }
+        }
+    }
     match st.drive.materialize_drive_file(&file_id).await {
         Ok((path, item)) => {
             let len = tokio::fs::metadata(&path).await.map(|m| m.len()).unwrap_or(item.size);
@@ -1507,7 +1726,6 @@ async fn api_drive_file_stream(
             } else {
                 format!("inline; filename=\"{}\"", item.name.replace('"', "_"))
             };
-            st.thumb.enforce_cache_budget();
             serve_file_with_range(&path, len, &item.mime, &disp, &headers).await
         }
         Err(e) => (StatusCode::BAD_GATEWAY, e).into_response(),
@@ -2025,5 +2243,23 @@ async fn api_faces_rename(
     match st.drive.rename_face_group(&body.id, &body.name) {
         Ok(_) => Json(serde_json::json!({ "ok": true, "groups": st.drive.get_face_groups() })).into_response(),
         Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+#[cfg(test)]
+mod stream_tests {
+    use super::resolve_part_slice;
+
+    #[test]
+    fn virtual_multipart_range_math() {
+        let two_gb = 1_900 * 1024 * 1024u64;
+        let parts = vec![two_gb, two_gb, 500 * 1024 * 1024];
+        // Byte 0 -> Part 0, offset 0
+        assert_eq!(resolve_part_slice(&parts, 0, 1023), Some((0, 0, 1024)));
+        // Seek across Part 0 -> Part 1 boundary cleanly
+        assert_eq!(resolve_part_slice(&parts, two_gb - 100, two_gb + 199), Some((0, two_gb - 100, 300)));
+        // Seek directly into Part 2 (>3.8 GB offset!)
+        let part2_start = two_gb * 2;
+        assert_eq!(resolve_part_slice(&parts, part2_start + 4096, part2_start + 8191), Some((2, 4096, 4096)));
     }
 }

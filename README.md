@@ -19,15 +19,16 @@
   - **Recursive Folder & Multi-File Drag & Drop** on **Windows Desktop (`TeleVault.exe`)** and Browser: drop single files, multiple files, or nested folders directly onto the window to automatically recreate the folder tree in Cloud Drive.
 - **Client-Side Encrypted Private Vault (`Drive → Private Vault`)**:
   - Password-protected Vault encrypting files locally in streaming **AES-256-GCM** (`PBKDF2-HMAC-SHA256`, 1 MB AEAD chunks) *before* uploading to Telegram (`*.tvenc`).
-- **Large File Auto-Split & Join**:
-  - Oversized files exceeding your split threshold (default `1900 MB` for Telegram `2 GB` limit, or e.g. `45 MB` for direct Cloud Bot) automatically split into `.part001`, `.part002`… + `.tvmanifest.json` and seamlessly reassemble on download/open.
+- **Large File Auto-Split & Zero-Disk >2 GB Video Streaming**:
+  - Oversized files exceeding your split threshold (default `1900 MB` for Telegram `2 GB` limit, or e.g. `45 MB` for direct Cloud Bot) automatically split into `.part001`, `.part002`… + `.tvmanifest.json`.
+  - **Live Virtual Multi-Part HTTP Range Streaming**: Stream and seek (`206 Partial Content`) **>2 GB / 4 GB / 10 GB** single or split videos directly in **Channels → Media** and **Cloud Drive** without downloading or filling your `2 GB` cache first.
 - **Local File Manager, ZIP Tools & Storage Cleaner (`Drive → Phone Files / Cleaner`)**:
   - Full file browser (**Phone** `/sdcard` & `MediaStore` + optional All-Files Access; **Windows** `This PC` drives & libraries), rename, copy, move, delete, share / reveal in Explorer.
   - **Pure-Rust ZIP Support**: Inspect archive contents, extract safely, or ZIP selected files/folders.
   - **Storage Analyzer & Cleaner**: Category size breakdown bar, Large Files (`>20 MB`), Exact Duplicate Files finder, and **Free Up Space (Already Backed Up)** to safely reclaim local storage for verified uploaded items. Works offline without Telegram login.
 - **24/7 Auto-Backup + Per-File JSON Cloud Receipts + Folder Selection (`Backup`)**:
   - **Per-File Cloud JSON Receipts (`*.tvbackup.json`) & 1-Click Channel Backfill**: Every uploaded file creates a companion `.tvbackup.json` receipt (`dedup_key` + `quick_hash`). Need to index files uploaded *before* TeleVault? Tap **Scan Channel Media & Upload 1 JSON** once to catalog every photo, video, audio, and file in that channel into `TeleVault_Channel_Manifest_<chat_id>.tvbackup.json` so logging in on any device resumes ONLY missing files.
-  - **Distinct Windows Desktop Workstation UI (`TeleVault-Setup-v1.3.1.exe`)**: Dedicated PC 2-column Auth Hero, 2-Pane **Channels + Peer Inspector**, 2-Column **Mission Control Backup Dashboard**, **2-Column Settings Bento Grid**, and Wide Desktop Gallery—visually tailored for Windows rather than a stretched phone UI.
+  - **Distinct Windows Desktop Workstation UI (`TeleVault-Setup-v1.3.2.exe`)**: Dedicated PC 2-column Auth Hero, 2-Pane **Channels + Peer Inspector**, 2-Column **Mission Control Backup Dashboard**, **2-Column Settings Bento Grid**, and Wide Desktop Gallery—visually tailored for Windows rather than a stretched phone UI.
   - **Folder-Level Backup Control (`Include / Exclude`)**: Switch between **All Folders except Excluded** (auto-backup new folders while skipping toggled-off ones) and **Only Selected Folders**, with live folder item counts & sizes, search, quick **Exclude Screenshots** / **Include All** presets, and custom folder paths (`D:\MyPhotos\*` on Windows) or keyword rules.
   - **MTProto**, **Bot Token + Channel ID (Dual-Bot: Local Bot API Server up to 2 GB + Direct Cloud Bot #2 fallback)**, or **Custom HTTP API**.
   - **Live Remaining Count** (`Uploaded`, `Remaining`, `Total Data`, `Failed`), Whole-Phone Preset (Photos, Videos, Audio, Documents/APKs), Auto-Split option, Network filter (`Wi-Fi + Mobile Data`, `Wi-Fi Only`, `Mobile Data Only`), silent 5-minute Android `JobScheduler` + `BootReceiver` (zero notifications).
@@ -60,14 +61,15 @@
   - **`Use Backup` (`Target ✓`)**: চাপলেই চ্যানেলটি অটো-ব্যাকআপের টার্গেট হিসেবে সেট হয়ে যাবে।
   - **`+ Drive`**: চাপলে ওই চ্যানেল/গ্রুপটি **Cloud Drive**-এ ফোল্ডার হিসেবে লিংক হবে।
   - **`Media`**: চ্যানেলের সব ছবি, ভিডিও, অডিও ও ডকুমেন্ট হিসেবে পাঠানো মিডিয়া (`DOC IMG` / `DOC VID`) টাইমলাইন/গ্রিড/লিস্ট আকারে দেখাবে।
-- **Windows Desktop Native Workstation + Drag & Drop (`TeleVault-Setup-v1.3.1.exe`)**:
+- **Windows Desktop Native Workstation + Drag & Drop (`TeleVault-Setup-v1.3.2.exe`)**:
   - সম্পূর্ণ Rust-এ তৈরি উইন্ডোজ ডেস্কটপ অ্যাপ ও **নেটিভ ইনস্টলার** (বিল্ট-ইন **`Uninstall.exe`** সহ; পোর্টেবল নয়)। ফোনের কপি নয়—পিসির জন্য আলাদা **২-কলাম ডেস্কটপ ওয়ার্কস্টেশন UI** (২-প্যান Channel Inspector, ২-কলাম Backup Mission Control, ২-কলাম Settings Bento Grid ও ওয়াইড গ্যালারি)।
   - উইন্ডোজ অ্যাপের যেকোনো জায়গায় **একসাথে একাধিক ফাইল, পুরো ফোল্ডার বা নেস্টেড সাব-ফোল্ডার** ড্র্যাগ করে ছেড়ে দিলে অরিজিনাল ফোল্ডার স্ট্রাকচার সহ সরাসরি ক্লাউডে আপলোড হয়ে যাবে।
 - **Cloud Folders ও Private Encrypted Vault (`Drive`)**:
   - কালার-কোডেড ফোল্ডার, সাব-ফোল্ডার ও সোলো **Private Telegram Group** তৈরি করা যাবে।
   - **AES-256 Private Vault**: ভল্ট পাসওয়ার্ড দিয়ে ফাইল আপলোড করার আগে ফোনে/পিসিতেই **AES-256-GCM** দিয়ে এনক্রিপ্ট হয়ে টেলিগ্রামে যাবে।
-- **বড় ফাইল Auto-Split & Join**:
-  - টেলিগ্রামের `2 GB` (বা Cloud Bot-এর `~45 MB`) লিমিটের চেয়ে বড় ফাইল অটোমেটিক `.part001`, `.part002`… আকারে ভাগ হয়ে আপলোড হবে এবং ডাউনলোডের সময় নিজে থেকেই জোড়া লেগে যাবে।
+- **বড় ফাইল Auto-Split ও ২ GB+ লাইভ ভিডিও স্ট্রিমিং**:
+  - টেলিগ্রামের `2 GB` (বা Cloud Bot-এর `~45 MB`) লিমিটের চেয়ে বড় ফাইল অটোমেটিক `.part001`, `.part002`… আকারে ভাগ হয়ে আপলোড হবে।
+  - **জিরো-ডিস্ক Virtual HTTP Range স্ট্রিমিং**: ২ GB, ৪ GB বা আরও বড় **সিঙ্গেল অথবা স্প্লিট (.part001/.part002...) ভিডিও** ডাউনলোড ছাড়াই **Channels → Media** এবং **Cloud Drive** থেকে সরাসরি লাইভ প্লে ও সামনে-পেছনে টেনে (seek) দেখা যাবে।
 - **Timeline Gallery, Audio Player, HEIC, Starred & People (`Media`)**:
   - **Timeline (মাস অনুযায়ী)** / **Grid** / **List** ভিউ, সার্চ, সর্ট, **Audio Player**, **HEIC প্রিভিউ**, ডানে/বামে সুইপ, **★ Starred**, এবং সম্পূর্ণ অফলাইনে ফোনের ফটো থেকে **👤 People (Face Grouping)**।
 - **Phone/PC File Manager, ZIP & Storage Cleaner (`Drive → Phone Files / Cleaner`)**:
@@ -86,7 +88,7 @@
 2. **Dual-Bot ব্যাকআপ (Local Server + Cloud Bot #2)**: আপনার প্রাইভেট চ্যানেলে ২টি বট অ্যাডমিন করুন → **Backup / Settings**-এ **Bot Token + Channel ID** বেছে **Private Channel ID (`-100...`)**, **Bot #1 Token** (লোকাল Docker সার্ভার, **Auto-Detect** চাপলে নিজেই খুঁজবে), এবং **Bot #2 Token** (লোকাল সার্ভার বন্ধ থাকলে অটো আপলোড করবে) দিয়ে **`Auto`** মোড সেভ করুন।
 3. **ফোল্ডার বাছাই (Backup Folders)**: **Backup → Backup Rules → Backup Folders Selection** থেকে মোড বেছে নিন, যেসব ফোল্ডার ব্যাকআপ করতে চান সেগুলো **Backup (ON)** এবং বাদ দিতে চাইলে **Skip (OFF)** করে **Apply Backup Settings** চাপুন।
 4. **Wi-Fi / Mobile Data**: **Settings → 24/7 Background Auto-Upload** বা **Backup Rules** থেকে `Wi-Fi + Mobile Data` / `Wi-Fi Only` / `Mobile Data Only` এবং **Whole-Phone Preset** চালু করতে পারবেন।
-5. **Windows ইনস্টল ও আনইনস্টল**: [Releases](https://github.com/tafimofficial/backup/releases) থেকে **`TeleVault-Setup-v1.3.1.exe`** ডাউনলোড করে ইনস্টল করুন (Android-এর জন্য **`TeleVault-v1.3.1.apk`**)। পরে আনইনস্টল করতে **Windows Settings → Installed apps** বা **Start Menu → Uninstall TeleVault** ব্যবহার করুন।
+5. **Windows ইনস্টল ও আনইনস্টল**: [Releases](https://github.com/tafimofficial/backup/releases) থেকে **`TeleVault-Setup-v1.3.2.exe`** ডাউনলোড করে ইনস্টল করুন (Android-এর জন্য **`TeleVault-v1.3.2.apk`**)। পরে আনইনস্টল করতে **Windows Settings → Installed apps** বা **Start Menu → Uninstall TeleVault** ব্যবহার করুন।
 
 ---
 

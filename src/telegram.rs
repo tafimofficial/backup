@@ -53,6 +53,8 @@ pub struct MediaItem {
     pub caption: String,
     pub date: i64,
     pub has_thumb: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub split_msg_ids: Vec<i32>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -708,13 +710,28 @@ impl TelegramManager {
             iter = iter.offset_id(offset_id);
         }
 
-        let mut items = Vec::with_capacity(target_limit);
+        let mut items: Vec<MediaItem> = Vec::with_capacity(target_limit);
+        enum ScanSlot {
+            Single(MediaItem),
+            Split(String),
+        }
+        let mut slots: Vec<ScanSlot> = Vec::new();
+        let mut split_groups: HashMap<String, Vec<(usize, MediaItem)>> = HashMap::new();
         let mut scanned = 0usize;
         let mut last_seen_id: Option<i32> = None;
         let mut hit_end = false;
+        let mut single_match_count = 0usize;
 
         loop {
-            if items.len() >= target_limit || scanned >= max_scan {
+            if (single_match_count + split_groups.len()) >= target_limit && scanned >= target_limit * 2 {
+                let has_pending_split_tail = slots
+                    .last()
+                    .is_some_and(|s| matches!(s, ScanSlot::Split(_)));
+                if !has_pending_split_tail || scanned >= max_scan {
+                    break;
+                }
+            }
+            if scanned >= max_scan {
                 break;
             }
             match iter.next().await.map_err(|e| format!("Failed loading messages: {e}"))? {
@@ -722,9 +739,24 @@ impl TelegramManager {
                     scanned += 1;
                     last_seen_id = Some(msg.id());
                     if let Some(item) = classify_message_media(peer_id, &msg) {
-                        if item.file_name.ends_with(".tvbackup.json") {
+                        if item.file_name.ends_with(".tvbackup.json")
+                            || item.file_name.ends_with(".tvmanifest.json")
+                        {
                             continue;
                         }
+                        if let Some((base_name, part_num)) = parse_split_part_name(&item.file_name) {
+                            let base_key = base_name.to_ascii_lowercase();
+                            self.msg_cache.write().await.insert(peer_id, msg);
+                            if !split_groups.contains_key(&base_key) {
+                                slots.push(ScanSlot::Split(base_key.clone()));
+                            }
+                            split_groups
+                                .entry(base_key)
+                                .or_default()
+                                .push((part_num, item));
+                            continue;
+                        }
+
                         let matches = match filter {
                             "media" => item.kind == "image" || item.kind == "video",
                             "photos" => item.kind == "image",
@@ -735,13 +767,73 @@ impl TelegramManager {
                         };
                         if matches {
                             self.msg_cache.write().await.insert(peer_id, msg);
-                            items.push(item);
+                            slots.push(ScanSlot::Single(item));
+                            single_match_count += 1;
                         }
                     }
                 }
                 None => {
                     hit_end = true;
                     break;
+                }
+            }
+        }
+
+        for slot in slots {
+            match slot {
+                ScanSlot::Single(item) => items.push(item),
+                ScanSlot::Split(base_key) => {
+                    let Some(mut parts) = split_groups.remove(&base_key) else {
+                        continue;
+                    };
+                    parts.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.msg_id.cmp(&b.1.msg_id)));
+                    let Some((_, first)) = parts.first().cloned() else {
+                        continue;
+                    };
+                    let base_name = parse_split_part_name(&first.file_name)
+                        .map(|(b, _)| b.to_string())
+                        .unwrap_or_else(|| first.file_name.clone());
+                    let eff_mime = mime_from_filename(&base_name).to_string();
+                    let (kind, source_kind) = if eff_mime.starts_with("video/") {
+                        ("video".to_string(), "split_video".to_string())
+                    } else if eff_mime.starts_with("audio/") {
+                        ("audio".to_string(), "split_audio".to_string())
+                    } else if eff_mime.starts_with("image/") {
+                        ("image".to_string(), "split_image".to_string())
+                    } else {
+                        ("file".to_string(), "split_file".to_string())
+                    };
+                    let matches = match filter {
+                        "media" => kind == "image" || kind == "video",
+                        "photos" => kind == "image",
+                        "videos" => kind == "video",
+                        "audio" => kind == "audio",
+                        "files" => kind == "file",
+                        _ => true,
+                    };
+                    if !matches {
+                        continue;
+                    }
+                    let total_size: u64 = parts.iter().map(|(_, it)| it.size).sum();
+                    let split_ids: Vec<i32> = parts.iter().map(|(_, it)| it.msg_id).collect();
+                    let part_cnt = split_ids.len();
+                    items.push(MediaItem {
+                        peer_id,
+                        msg_id: first.msg_id,
+                        kind: kind.clone(),
+                        source_kind,
+                        from_document: true,
+                        file_name: base_name,
+                        mime_type: eff_mime,
+                        size: total_size,
+                        width: first.width,
+                        height: first.height,
+                        duration_secs: first.duration_secs,
+                        caption: format!("Split {kind} ({part_cnt} parts)"),
+                        date: first.date,
+                        has_thumb: first.has_thumb,
+                        split_msg_ids: split_ids,
+                    });
                 }
             }
         }
@@ -1125,6 +1217,71 @@ impl TelegramManager {
             .map(|d| d.id)
             .ok_or_else(|| format!("Channel {trimmed} not found in account dialogs"))
     }
+
+    /// Resolves neighboring `.part001`, `.part002`, ... document messages around `anchor_msg_id`
+    /// so split files uploaded sequentially can stream seamlessly end-to-end.
+    pub async fn resolve_split_parts_around(
+        &self,
+        peer_id: i64,
+        anchor_msg_id: i32,
+    ) -> Result<Option<(String, Vec<(grammers_client::media::Document, u64)>)>, String> {
+        let anchor = self.get_message(peer_id, anchor_msg_id).await?;
+        let Some(anchor_info) = classify_message_media(peer_id, &anchor) else {
+            return Ok(None);
+        };
+        let Some((base_name, _)) = parse_split_part_name(&anchor_info.file_name) else {
+            return Ok(None);
+        };
+        let base_lower = base_name.to_ascii_lowercase();
+        let base_owned = base_name.to_string();
+
+        let client = self.get_client().await?;
+        let pref = self.resolve_peer_ref(peer_id).await?;
+        let ids: Vec<i32> = (anchor_msg_id.saturating_sub(24)..=anchor_msg_id.saturating_add(24))
+            .filter(|&id| id > 0)
+            .collect();
+        let msgs = client
+            .get_messages_by_id(pref, &ids)
+            .await
+            .map_err(|e| format!("Failed loading split parts: {e}"))?;
+
+        let mut found: Vec<(usize, i32, grammers_client::media::Document, u64)> = Vec::new();
+        for msg in msgs.into_iter().flatten() {
+            let mid = msg.id();
+            if let Some(Media::Document(doc)) = msg.media() {
+                let name = doc.name().unwrap_or("");
+                if let Some((b, part_num)) = parse_split_part_name(name) {
+                    if b.to_ascii_lowercase() == base_lower {
+                        let sz = doc.size().unwrap_or(0) as u64;
+                        self.msg_cache.write().await.insert(peer_id, msg);
+                        if sz > 0 {
+                            found.push((part_num, mid, doc, sz));
+                        }
+                    }
+                }
+            }
+        }
+        found.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+        if found.len() <= 1 {
+            return Ok(None);
+        }
+        let docs = found.into_iter().map(|(_, _, d, sz)| (d, sz)).collect();
+        Ok(Some((base_owned, docs)))
+    }
+}
+
+pub fn parse_split_part_name(name: &str) -> Option<(&str, usize)> {
+    let idx = name.rfind(".part")?;
+    let suffix = &name[idx + 5..];
+    if suffix.len() < 2 || !suffix.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let part_num = suffix.parse::<usize>().ok()?;
+    let base = &name[..idx];
+    if base.is_empty() || part_num == 0 {
+        return None;
+    }
+    Some((base, part_num))
 }
 
 pub fn mime_from_filename(name: &str) -> &'static str {
@@ -1211,6 +1368,7 @@ pub fn classify_message_media(peer_id: i64, msg: &Message) -> Option<MediaItem> 
                 caption,
                 date,
                 has_thumb,
+                split_msg_ids: Vec::new(),
             })
         }
         Media::Document(doc) => {
@@ -1325,6 +1483,7 @@ pub fn classify_message_media(peer_id: i64, msg: &Message) -> Option<MediaItem> 
                 caption,
                 date,
                 has_thumb,
+                split_msg_ids: Vec::new(),
             })
         }
         _ => None,

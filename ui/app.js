@@ -143,8 +143,12 @@
     return "/api/media/" + peerId + "/" + msgId + "/thumb?token=" + encodeURIComponent(TOKEN);
   }
 
-  function streamUrl(peerId, msgId) {
-    return "/api/media/" + peerId + "/" + msgId + "/stream?token=" + encodeURIComponent(TOKEN);
+  function streamUrl(peerId, msgId, item) {
+    var u = "/api/media/" + peerId + "/" + msgId + "/stream?token=" + encodeURIComponent(TOKEN);
+    if (item && item.split_msg_ids && item.split_msg_ids.length > 1) {
+      u += "&parts=" + encodeURIComponent(item.split_msg_ids.join(","));
+    }
+    return u;
   }
 
   // ---- AUTH & INIT ----
@@ -817,7 +821,11 @@
       if (item.from_document) {
         var db = document.createElement("span");
         db.className = "tile-doc-badge";
-        db.textContent = item.kind === "video" ? "DOC VID" : "DOC IMG";
+        if (item.split_msg_ids && item.split_msg_ids.length > 1) {
+          db.textContent = "SPLIT (" + item.split_msg_ids.length + ")";
+        } else {
+          db.textContent = item.kind === "video" ? "DOC VID" : "DOC IMG";
+        }
         tile.appendChild(db);
       }
 
@@ -1040,7 +1048,10 @@
 
     releaseLightboxStage();
     el("lb-title").textContent = item.file_name;
-    el("lb-subtitle").textContent = fmtBytes(item.size) + (item.from_document ? " • Document as " + item.kind : "");
+    var splitNote = (item.split_msg_ids && item.split_msg_ids.length > 1)
+      ? (" • Split (" + item.split_msg_ids.length + " parts) • Live Stream")
+      : (item.from_document ? " • Document as " + item.kind : "");
+    el("lb-subtitle").textContent = fmtBytes(item.size) + splitNote;
     el("lb-counter").textContent = (idx + 1) + " / " + list.length;
     el("lb-prev").disabled = idx <= 0;
     el("lb-next").disabled = (idx >= list.length - 1) && !state.hasMore;
@@ -1052,11 +1063,12 @@
     }
 
     var stage = el("lb-stage");
-    var url = item.__directUrl || streamUrl(item.peer_id, item.msg_id);
+    var url = item.__directUrl || streamUrl(item.peer_id, item.msg_id, item);
     if (item.kind === "video") {
       var vid = document.createElement("video");
       vid.controls = true;
       vid.autoplay = true;
+      vid.preload = "metadata";
       vid.setAttribute("playsinline", "true");
       vid.src = url;
       stage.appendChild(vid);
@@ -1232,8 +1244,12 @@
   };
 
   function saveMediaItem(item) {
-    showToast("Downloading & saving to phone...", "");
-    api("/api/media/" + item.peer_id + "/" + item.msg_id + "/save", { method: "POST" })
+    showToast("Downloading & saving to " + (state.isDesktop ? "PC" : "phone") + "...", "");
+    var saveUrl = "/api/media/" + item.peer_id + "/" + item.msg_id + "/save";
+    if (item.split_msg_ids && item.split_msg_ids.length > 1) {
+      saveUrl += "?parts=" + encodeURIComponent(item.split_msg_ids.join(","));
+    }
+    api(saveUrl, { method: "POST" })
       .then(function (d) { showToast("Saved: " + d.saved, "ok"); })
       .catch(function (err) { showToast(err.message, "err"); });
   }
