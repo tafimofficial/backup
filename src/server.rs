@@ -241,7 +241,15 @@ async fn api_submit_code(
         return unauth_json();
     }
     match st.tg.submit_code(body.code).await {
-        Ok(auth) => Json(serde_json::json!({ "ok": true, "auth": auth })).into_response(),
+        Ok(auth) => {
+            if auth.state == "authorized" {
+                let bk = Arc::clone(&st.backup);
+                tokio::spawn(async move {
+                    bk.ensure_mtproto_backup_ready(true).await;
+                });
+            }
+            Json(serde_json::json!({ "ok": true, "auth": auth })).into_response()
+        }
         Err(e) => err_json(StatusCode::BAD_REQUEST, e),
     }
 }
@@ -261,7 +269,15 @@ async fn api_submit_password(
         return unauth_json();
     }
     match st.tg.submit_password(body.password).await {
-        Ok(auth) => Json(serde_json::json!({ "ok": true, "auth": auth })).into_response(),
+        Ok(auth) => {
+            if auth.state == "authorized" {
+                let bk = Arc::clone(&st.backup);
+                tokio::spawn(async move {
+                    bk.ensure_mtproto_backup_ready(true).await;
+                });
+            }
+            Json(serde_json::json!({ "ok": true, "auth": auth })).into_response()
+        }
         Err(e) => err_json(StatusCode::BAD_REQUEST, e),
     }
 }

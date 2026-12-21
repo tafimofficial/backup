@@ -280,6 +280,15 @@
       state.auth = data.auth;
       el("login-otp").value = "";
       renderAuthOrApp();
+      if (data.auth && data.auth.state === "authorized") {
+        setTimeout(function () {
+          api("/api/settings").then(function (sd) {
+            state.settings = sd.settings;
+            fillSettingsForm(sd);
+            refreshBackupStatus(false);
+          }).catch(function () {});
+        }, 1200);
+      }
     }).catch(function (err) {
       showToast(err.message, "err");
     }).finally(function () {
@@ -298,6 +307,15 @@
       state.auth = data.auth;
       el("login-2fa").value = "";
       renderAuthOrApp();
+      if (data.auth && data.auth.state === "authorized") {
+        setTimeout(function () {
+          api("/api/settings").then(function (sd) {
+            state.settings = sd.settings;
+            fillSettingsForm(sd);
+            refreshBackupStatus(false);
+          }).catch(function () {});
+        }, 1200);
+      }
     }).catch(function (err) {
       showToast(err.message, "err");
     }).finally(function () {
@@ -1508,17 +1526,20 @@
     if (el("bk-provider").value === "bot_api") {
       collectBkBotFields();
       if (this.checked && ((!state.settings.bot_token && !state.settings.cloud_bot_token) || !state.settings.bot_chat_id)) {
-        this.checked = false;
-        showToast("Enter Bot Token (#1 or #2) and Channel ID first!", "err");
-        return;
+        if (state.auth && state.auth.state === "authorized") {
+          state.settings.upload_provider = "mtproto";
+          el("bk-provider").value = "mtproto";
+          syncBackupProviderVisibility();
+          showToast("No Bot credentials yet — starting backup via MTProto!", "ok");
+        } else {
+          this.checked = false;
+          showToast("Enter Bot Token (#1 or #2) and Channel ID first!", "err");
+          return;
+        }
       }
-    } else if (this.checked && !state.settings.backup_chat_id && state.settings.upload_provider === "mtproto") {
-      this.checked = false;
-      showToast("Pick a Backup Channel first!", "err");
-      openChannelPicker(setBackupChannel);
-      return;
     }
     state.settings.backup_enabled = this.checked;
+    state.settings.backup_user_paused = !this.checked;
     saveConfigObj(state.settings).then(function () { refreshBackupStatus(false); });
   };
 
@@ -1530,6 +1551,9 @@
     if (!state.settings) return;
     state.settings.backup_chat_id = d.id;
     state.settings.backup_chat_title = d.title;
+    if (!state.settings.backup_enabled && !state.settings.backup_user_paused && state.settings.upload_provider === "mtproto") {
+      state.settings.backup_enabled = true;
+    }
     saveConfigObj(state.settings).then(function () {
       showToast("Backup target: " + d.title, "ok");
       refreshBackupStatus();
@@ -2780,6 +2804,7 @@
   el("set-bk-enabled").onchange = function () {
     if (!state.settings) return;
     state.settings.backup_enabled = this.checked;
+    state.settings.backup_user_paused = !this.checked;
     state.settings.upload_network = el("set-upload-network").value || "wifi_and_mobile";
     state.settings.backup_wifi_only = state.settings.upload_network === "wifi_only";
     state.settings.backup_interval_mins = parseInt(el("set-bk-interval").value, 10) || 5;
@@ -2799,6 +2824,7 @@
     var cfg = Object.assign({}, state.settings || {});
     cfg.theme = el("set-theme").value || "dark";
     cfg.backup_enabled = el("set-bk-enabled").checked;
+    cfg.backup_user_paused = !cfg.backup_enabled;
     cfg.upload_network = el("set-upload-network").value || "wifi_and_mobile";
     cfg.backup_wifi_only = cfg.upload_network === "wifi_only";
     cfg.backup_interval_mins = Math.max(1, parseInt(el("set-bk-interval").value, 10) || 5);

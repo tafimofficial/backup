@@ -131,10 +131,99 @@ impl BackupEngine {
         self.notify.notify_one();
     }
 
+    /// Ensures MTProto login immediately powers Auto-Backup without needing Bot/Local Server
+    /// credentials first. Other upload providers stay optional until configured.
+    pub async fn ensure_mtproto_backup_ready(&self, auto_enable: bool) -> bool {
+        if !self.tg.session.has_auth_key() {
+            return false;
+        }
+        let mut cfg = self.config.get_config();
+        let has_bot = cfg.upload_provider == "bot_api" && has_bot_credentials(&cfg);
+        let has_custom =
+            cfg.upload_provider == "custom_api" && !cfg.custom_upload_url.trim().is_empty();
+        let mut changed = false;
+
+        if !has_bot && !has_custom && cfg.upload_provider != "mtproto" {
+            cfg.upload_provider = "mtproto".to_string();
+            changed = true;
+        }
+
+        if cfg.upload_provider == "mtproto" && cfg.backup_chat_id.is_none() {
+            let resolved = if !cfg.bot_chat_id.trim().is_empty() {
+                if let Ok(id) = self.tg.resolve_chat_target_id(&cfg.bot_chat_id).await {
+                    Some((id, cfg.bot_chat_id.trim().to_string()))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some((pid, title)) = resolved {
+                cfg.backup_chat_id = Some(pid);
+                cfg.backup_chat_title = title;
+                changed = true;
+            } else if let Ok(saved_id) = self.tg.get_saved_peer_id().await {
+                cfg.backup_chat_id = Some(saved_id);
+                cfg.backup_chat_title = "Saved Messages".to_string();
+                changed = true;
+            }
+        }
+
+        if auto_enable && !cfg.backup_enabled && !cfg.backup_user_paused {
+            if (cfg.upload_provider == "mtproto" && cfg.backup_chat_id.is_some())
+                || has_bot
+                || has_custom
+            {
+                cfg.backup_enabled = true;
+                changed = true;
+            }
+        }
+
+        if changed {
+            let _ = self.config.save_config(cfg.clone());
+            self.invalidate_pending_cache().await;
+            self.config.add_log(
+                "INFO",
+                format!(
+                    "MTProto backup ready (provider={}, target={})",
+                    cfg.upload_provider,
+                    if cfg.backup_chat_title.is_empty() {
+                        "Saved Messages"
+                    } else {
+                        &cfg.backup_chat_title
+                    }
+                ),
+            );
+            android_bridge::set_backup_service_state(
+                cfg.backup_enabled,
+                if cfg.backup_enabled {
+                    "MTProto Auto-Backup active"
+                } else {
+                    "Auto-Backup paused"
+                },
+                cfg.backup_interval_mins,
+                &cfg.upload_network,
+                cfg.silent_background,
+            );
+            if cfg.backup_enabled {
+                self.trigger_scan();
+            }
+        }
+        changed
+    }
+
     pub fn start_background_loop(self: &Arc<Self>) {
         let engine = Arc::clone(self);
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(3)).await;
+            {
+                let cur = engine.config.get_config();
+                let unconfigured_fresh = !cur.backup_enabled
+                    && !cur.backup_user_paused
+                    && cur.backup_chat_id.is_none()
+                    && !has_bot_credentials(&cur);
+                engine.ensure_mtproto_backup_ready(unconfigured_fresh).await;
+            }
             loop {
                 let cfg = engine.config.get_config();
                 if cfg.backup_enabled {
@@ -600,7 +689,7 @@ impl BackupEngine {
             return;
         };
 
-        let cfg = self.config.get_config();
+        let mut cfg = self.config.get_config();
         if !cfg.backup_enabled && !manual {
             android_bridge::set_backup_service_state(
                 false,
@@ -610,6 +699,18 @@ impl BackupEngine {
                 cfg.silent_background,
             );
             return;
+        }
+
+        if self.tg.session.has_auth_key() {
+            let missing_optional_creds = (cfg.upload_provider == "bot_api"
+                && !has_bot_credentials(&cfg))
+                || (cfg.upload_provider == "custom_api"
+                    && cfg.custom_upload_url.trim().is_empty())
+                || (cfg.upload_provider == "mtproto" && cfg.backup_chat_id.is_none());
+            if missing_optional_creds {
+                self.ensure_mtproto_backup_ready(false).await;
+                cfg = self.config.get_config();
+            }
         }
 
         if cfg.upload_provider == "mtproto" && cfg.backup_chat_id.is_none() {
@@ -1210,6 +1311,12 @@ pub fn loose_key(name: &str, size: u64) -> String {
     format!("{size}:{}", name.trim().to_ascii_lowercase())
 }
 
+pub fn has_bot_credentials(cfg: &crate::config::AppConfig) -> bool {
+    let has_tok = !cfg.bot_token.trim().is_empty() || !cfg.cloud_bot_token.trim().is_empty();
+    let has_chat = !cfg.bot_chat_id.trim().is_empty() || cfg.backup_chat_id.is_some();
+    has_tok && has_chat
+}
+
 pub fn resolve_backup_peer_id(cfg: &crate::config::AppConfig) -> Option<i64> {
     if cfg.upload_provider == "bot_api" {
         if let Ok(id) = cfg.bot_chat_id.trim().parse::<i64>() {
@@ -1545,5 +1652,18 @@ mod tests {
         };
         let remaining = filter_pending_items(&cfg, &st, vec![item]);
         assert_eq!(remaining.len(), 0);
+    }
+
+    #[test]
+    fn bot_credentials_optional_detection() {
+        let mut cfg = AppConfig::default();
+        assert_eq!(cfg.upload_provider, "mtproto");
+        assert!(!has_bot_credentials(&cfg));
+
+        cfg.bot_token = "123:ABC".to_string();
+        assert!(!has_bot_credentials(&cfg));
+
+        cfg.bot_chat_id = "-1001234567890".to_string();
+        assert!(has_bot_credentials(&cfg));
     }
 }

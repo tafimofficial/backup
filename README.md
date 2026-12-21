@@ -9,7 +9,7 @@
 ## English Guide
 
 ### Key Features (Android & Windows Desktop)
-- **Phone-First Telegram MTProto Login**: Sign in using **Phone Number + OTP + 2FA Cloud Password**. Pure-Rust session (`session.json` + `me.json`) persists cleanly across app closes and restarts without logging out. Optional custom `api_id`/`api_hash` can be configured once on the device or baked in at compile time (`TELEVAULT_API_ID` / `TELEVAULT_API_HASH`).
+- **Phone-First Telegram MTProto Login & Instant Auto-Backup**: Sign in using **Phone Number + OTP + 2FA Cloud Password**. Pure-Rust session (`session.json` + `me.json`) persists cleanly across app closes and restarts without logging out, and **Auto-Backup begins immediately via MTProto** (defaulting to Saved Messages or your selected channel)—no Bot Token, Local Server, or extra credentials required unless you optionally add them later! Optional custom `api_id`/`api_hash` can be configured once on the device or baked in at compile time (`TELEVAULT_API_ID` / `TELEVAULT_API_HASH`).
 - **Channel & Group Media Timeline (`Channels` & `Media`)**:
   - Browse all Channels, Groups, and Saved Messages with live search, **`Target ✓` / `Use Backup`** 1-tap target toggle, and **`+ Drive`** 1-tap folder linking.
   - **Document-as-Media Rendering**: Images & videos sent as uncompressed files/documents (`.jpg`, `.png`, `.webp`, `.heic`, `.mp4`, `.mkv`, `.mov`, etc.) render inside the gallery (`DOC IMG` / `DOC VID`) with thumbnails, byte-range streaming, built-in **Audio Player**, **HEIC preview**, **Left/Right Touch Swipe & Arrow Keys**, **★ Starred** favorites, and **Timeline (Month/Year) / Grid / List** views.
@@ -28,7 +28,7 @@
   - **Storage Analyzer & Cleaner**: Category size breakdown bar, Large Files (`>20 MB`), Exact Duplicate Files finder, and **Free Up Space (Already Backed Up)** to safely reclaim local storage for verified uploaded items. Works offline without Telegram login.
 - **24/7 Auto-Backup + Per-File JSON Cloud Receipts + Folder Selection (`Backup`)**:
   - **Per-File Cloud JSON Receipts (`*.tvbackup.json`) & 1-Click Channel Backfill**: Every uploaded file creates a companion `.tvbackup.json` receipt (`dedup_key` + `quick_hash`). Need to index files uploaded *before* TeleVault? Tap **Scan Channel Media & Upload 1 JSON** once to catalog every photo, video, audio, and file in that channel into `TeleVault_Channel_Manifest_<chat_id>.tvbackup.json` so logging in on any device resumes ONLY missing files.
-  - **Distinct Windows Desktop Workstation UI (`TeleVault-Setup-v1.3.2.exe`)**: Dedicated PC 2-column Auth Hero, 2-Pane **Channels + Peer Inspector**, 2-Column **Mission Control Backup Dashboard**, **2-Column Settings Bento Grid**, and Wide Desktop Gallery—visually tailored for Windows rather than a stretched phone UI.
+  - **Distinct Windows Desktop Workstation UI (`TeleVault-Setup-v1.3.3.exe`)**: Dedicated PC 2-column Auth Hero, 2-Pane **Channels + Peer Inspector**, 2-Column **Mission Control Backup Dashboard**, **2-Column Settings Bento Grid**, and Wide Desktop Gallery—visually tailored for Windows rather than a stretched phone UI.
   - **Folder-Level Backup Control (`Include / Exclude`)**: Switch between **All Folders except Excluded** (auto-backup new folders while skipping toggled-off ones) and **Only Selected Folders**, with live folder item counts & sizes, search, quick **Exclude Screenshots** / **Include All** presets, and custom folder paths (`D:\MyPhotos\*` on Windows) or keyword rules.
   - **MTProto**, **Bot Token + Channel ID (Dual-Bot: Local Bot API Server up to 2 GB + Direct Cloud Bot #2 fallback)**, or **Custom HTTP API**.
   - **Live Remaining Count** (`Uploaded`, `Remaining`, `Total Data`, `Failed`), Whole-Phone Preset (Photos, Videos, Audio, Documents/APKs), Auto-Split option, Network filter (`Wi-Fi + Mobile Data`, `Wi-Fi Only`, `Mobile Data Only`), silent 5-minute Android `JobScheduler` + `BootReceiver` (zero notifications).
@@ -56,12 +56,12 @@
 ## বাংলায় বিস্তারিত গাইড (`Bangla Guide`)
 
 ### নতুন ও মূল ফিচারসমূহ (Android + Windows PC)
-- **সহজ লগইন ও স্থায়ী সেশন**: শুধু **Phone Number + OTP + 2FA** দিয়ে লগইন করুন। একবার API ID/Hash সেভ করলে (বা বিল্ডের সময় `TELEVAULT_API_ID` সেট করা থাকলে) পরবর্তীতে শুধু ফোন নম্বর দিয়েই লগইন হবে। অ্যাপ বন্ধ করলেও লগআউট হবে না (`session.json` ও `me.json` ফোনে/পিসিতে সংরক্ষিত থাকে)।
+- **সহজ লগইন, স্থায়ী সেশন ও লগইন করলেই অটো-ব্যাকআপ শুরু**: শুধু **Phone Number + OTP + 2FA** দিয়ে লগইন করলেই আলাদা কোনো বট টোকেন বা Local Server ছাড়াই সরাসরি **MTProto** দিয়ে ব্যাকআপ শুরু হয়ে যাবে (ডিফল্ট Saved Messages বা আপনার নির্বাচিত চ্যানেলে); বাকি ক্রেডেনশিয়াল চাইলে পরে যোগ করবেন, না চাইলে দরকার নেই। একবার API ID/Hash সেভ করলে (বা বিল্ডের সময় `TELEVAULT_API_ID` সেট করা থাকলে) পরবর্তীতে শুধু ফোন নম্বর দিয়েই লগইন হবে এবং অ্যাপ বন্ধ করলেও লগআউট হবে না (`session.json` ও `me.json` সংরক্ষিত থাকে)।
 - **১-ট্যাপ চ্যানেল সিলেক্ট ও Drive লিংক (`Channels`)**:
   - **`Use Backup` (`Target ✓`)**: চাপলেই চ্যানেলটি অটো-ব্যাকআপের টার্গেট হিসেবে সেট হয়ে যাবে।
   - **`+ Drive`**: চাপলে ওই চ্যানেল/গ্রুপটি **Cloud Drive**-এ ফোল্ডার হিসেবে লিংক হবে।
   - **`Media`**: চ্যানেলের সব ছবি, ভিডিও, অডিও ও ডকুমেন্ট হিসেবে পাঠানো মিডিয়া (`DOC IMG` / `DOC VID`) টাইমলাইন/গ্রিড/লিস্ট আকারে দেখাবে।
-- **Windows Desktop Native Workstation + Drag & Drop (`TeleVault-Setup-v1.3.2.exe`)**:
+- **Windows Desktop Native Workstation + Drag & Drop (`TeleVault-Setup-v1.3.3.exe`)**:
   - সম্পূর্ণ Rust-এ তৈরি উইন্ডোজ ডেস্কটপ অ্যাপ ও **নেটিভ ইনস্টলার** (বিল্ট-ইন **`Uninstall.exe`** সহ; পোর্টেবল নয়)। ফোনের কপি নয়—পিসির জন্য আলাদা **২-কলাম ডেস্কটপ ওয়ার্কস্টেশন UI** (২-প্যান Channel Inspector, ২-কলাম Backup Mission Control, ২-কলাম Settings Bento Grid ও ওয়াইড গ্যালারি)।
   - উইন্ডোজ অ্যাপের যেকোনো জায়গায় **একসাথে একাধিক ফাইল, পুরো ফোল্ডার বা নেস্টেড সাব-ফোল্ডার** ড্র্যাগ করে ছেড়ে দিলে অরিজিনাল ফোল্ডার স্ট্রাকচার সহ সরাসরি ক্লাউডে আপলোড হয়ে যাবে।
 - **Cloud Folders ও Private Encrypted Vault (`Drive`)**:
@@ -88,7 +88,7 @@
 2. **Dual-Bot ব্যাকআপ (Local Server + Cloud Bot #2)**: আপনার প্রাইভেট চ্যানেলে ২টি বট অ্যাডমিন করুন → **Backup / Settings**-এ **Bot Token + Channel ID** বেছে **Private Channel ID (`-100...`)**, **Bot #1 Token** (লোকাল Docker সার্ভার, **Auto-Detect** চাপলে নিজেই খুঁজবে), এবং **Bot #2 Token** (লোকাল সার্ভার বন্ধ থাকলে অটো আপলোড করবে) দিয়ে **`Auto`** মোড সেভ করুন।
 3. **ফোল্ডার বাছাই (Backup Folders)**: **Backup → Backup Rules → Backup Folders Selection** থেকে মোড বেছে নিন, যেসব ফোল্ডার ব্যাকআপ করতে চান সেগুলো **Backup (ON)** এবং বাদ দিতে চাইলে **Skip (OFF)** করে **Apply Backup Settings** চাপুন।
 4. **Wi-Fi / Mobile Data**: **Settings → 24/7 Background Auto-Upload** বা **Backup Rules** থেকে `Wi-Fi + Mobile Data` / `Wi-Fi Only` / `Mobile Data Only` এবং **Whole-Phone Preset** চালু করতে পারবেন।
-5. **Windows ইনস্টল ও আনইনস্টল**: [Releases](https://github.com/tafimofficial/backup/releases) থেকে **`TeleVault-Setup-v1.3.2.exe`** ডাউনলোড করে ইনস্টল করুন (Android-এর জন্য **`TeleVault-v1.3.2.apk`**)। পরে আনইনস্টল করতে **Windows Settings → Installed apps** বা **Start Menu → Uninstall TeleVault** ব্যবহার করুন।
+5. **Windows ইনস্টল ও আনইনস্টল**: [Releases](https://github.com/tafimofficial/backup/releases) থেকে **`TeleVault-Setup-v1.3.3.exe`** ডাউনলোড করে ইনস্টল করুন (Android-এর জন্য **`TeleVault-v1.3.3.apk`**)। পরে আনইনস্টল করতে **Windows Settings → Installed apps** বা **Start Menu → Uninstall TeleVault** ব্যবহার করুন।
 
 ---
 

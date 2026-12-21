@@ -77,6 +77,7 @@
             <input id="login-phone" type="tel" inputmode="tel" placeholder="+8801XXXXXXXXX" autocomplete="tel">
           </label>
           <button id="btn-request-code" class="btn primary full">Send Verification Code</button>
+          <p class="muted small" style="margin-top:8px;text-align:center;">Auto-Backup starts automatically with MTProto right after login — Bot/Local credentials are optional anytime later.</p>
         </div>
 
         <!-- Collapsible Optional Custom API Credentials -->
@@ -447,7 +448,7 @@
                   <label class="field">
                     <span>Upload Method</span>
                     <select id="bk-provider">
-                      <option value="mtproto">Telegram Account (MTProto)</option>
+                      <option value="mtproto">Telegram Account (MTProto • Default on Login)</option>
                       <option value="bot_api">Bot Token + Channel ID (Local / Bot API)</option>
                       <option value="custom_api">Custom HTTP Upload API</option>
                     </select>

@@ -38,6 +38,8 @@ pub struct AppConfig {
 
     // Backup settings
     pub backup_enabled: bool,
+    #[serde(default)]
+    pub backup_user_paused: bool,
     pub backup_chat_id: Option<i64>,
     pub backup_chat_title: String,
     pub backup_photos: bool,
@@ -107,6 +109,7 @@ impl Default for AppConfig {
             api_hash: String::new(),
             proxy_url: String::new(),
             backup_enabled: false,
+            backup_user_paused: false,
             backup_chat_id: None,
             backup_chat_title: String::new(),
             backup_photos: true,
